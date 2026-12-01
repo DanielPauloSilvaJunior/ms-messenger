@@ -99,6 +99,181 @@
         console.warn('Sincronização em nuvem indisponível no modo atual:', e);
       }
     }
+
+    // Ponte de sincronização entre dispositivos diferentes para sites estáticos (ex: GitHub Pages)
+    (function setupCrossDeviceBridge() {
+      const clientId = 'ms_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+      const localChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('ms_messenger_cross_tab') : null;
+      let pollTimer = null;
+      let activeTopic = null;
+      let activeCallback = null;
+      let lastSeenEnvelopeId = '';
+
+      function buildTopic(passCode, chatId) {
+        const cleanPass = String(passCode || 'ACESSO-VIP-2026')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]/g, '_');
+        const cleanChat = String(chatId || 'grupo-particular')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '_');
+        return `ms_messenger_v1_${cleanPass}_${cleanChat}`;
+      }
+
+      function sanitizePayload(chatObj, isLocked) {
+        const safeMsgs = (chatObj.messages || []).map(m => ({
+          id: m.id,
+          sender: m.sender || 'Participante',
+          senderUid: m.senderUid || '',
+          role: m.role || 'member',
+          isSystemMessage: Boolean(m.isSystemMessage),
+          type: m.type || 'text',
+          text: m.text || '',
+          // Evita estourar payload em rede externa se for dataURL muito grande
+          audioUrl: (m.audioUrl && m.audioUrl.length < 350000) ? m.audioUrl : null,
+          duration: m.duration || '',
+          stickerEmoji: m.stickerEmoji || '',
+          stickerLabel: m.stickerLabel || '',
+          stickerImage: (m.stickerImage && m.stickerImage.length < 220000) ? m.stickerImage : '',
+          stickerBg: m.stickerBg || '',
+          time: m.time || '',
+          mine: Boolean(m.mine)
+        }));
+
+        return {
+          id: chatObj.id,
+          name: chatObj.name,
+          pinnedText: chatObj.pinnedText || '',
+          isGroupLocked: Boolean(isLocked),
+          updatedAt: Date.now(),
+          messages: safeMsgs
+        };
+      }
+
+      async function publishOverRelay(passCode, chatObj) {
+        if (!passCode || !chatObj) return;
+        const topic = buildTopic(passCode, chatObj.id);
+        const payload = sanitizePayload(chatObj, Boolean(window.__MS_GROUP_LOCKED));
+        const envelope = {
+          envelopeId: `${clientId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          senderClientId: clientId,
+          topic,
+          sentAt: Date.now(),
+          data: payload
+        };
+        lastSeenEnvelopeId = envelope.envelopeId;
+
+        try {
+          localStorage.setItem(topic, JSON.stringify(envelope));
+        } catch (e) {}
+
+        if (localChannel) {
+          try {
+            localChannel.postMessage(envelope);
+          } catch (e) {}
+        }
+
+        try {
+          await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+            method: 'POST',
+            body: JSON.stringify(envelope)
+          });
+        } catch (err) {
+          console.warn('Relay externo temporariamente indisponível:', err);
+        }
+      }
+
+      async function pollRelayOnce() {
+        if (!activeTopic || typeof activeCallback !== 'function') return;
+        try {
+          const resp = await fetch(`https://ntfy.sh/${encodeURIComponent(activeTopic)}/json?poll=1&since=2h`, {
+            cache: 'no-store'
+          });
+          if (!resp.ok) return;
+          const rawText = await resp.text();
+          const lines = rawText.trim().split('\n').filter(Boolean);
+
+          for (const line of lines) {
+            let parsedLine = null;
+            try {
+              parsedLine = JSON.parse(line);
+            } catch (e) {
+              continue;
+            }
+            if (!parsedLine || parsedLine.event !== 'message' || !parsedLine.message) continue;
+
+            let envelope = null;
+            try {
+              envelope = JSON.parse(parsedLine.message);
+            } catch (e) {
+              continue;
+            }
+
+            if (!envelope || !envelope.envelopeId || !envelope.data) continue;
+            if (envelope.senderClientId === clientId) continue;
+            if (envelope.envelopeId === lastSeenEnvelopeId) continue;
+
+            lastSeenEnvelopeId = envelope.envelopeId;
+            activeCallback(envelope.data);
+          }
+        } catch (err) {
+          // Falha silenciosa de rede para não interromper o uso local
+        }
+      }
+
+      function subscribeOverRelay(passCode, chatId, onRemoteUpdate) {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        activeTopic = buildTopic(passCode, chatId);
+        activeCallback = onRemoteUpdate;
+
+        try {
+          const cachedRaw = localStorage.getItem(activeTopic);
+          if (cachedRaw) {
+            const cachedEnv = JSON.parse(cachedRaw);
+            if (cachedEnv && cachedEnv.data && cachedEnv.envelopeId !== lastSeenEnvelopeId) {
+              lastSeenEnvelopeId = cachedEnv.envelopeId;
+              onRemoteUpdate(cachedEnv.data);
+            }
+          }
+        } catch (e) {}
+
+        pollRelayOnce();
+        pollTimer = setInterval(pollRelayOnce, 1800);
+      }
+
+      window.addEventListener('storage', (event) => {
+        if (!activeTopic || event.key !== activeTopic || !event.newValue || typeof activeCallback !== 'function') return;
+        try {
+          const envelope = JSON.parse(event.newValue);
+          if (envelope && envelope.envelopeId && envelope.envelopeId !== lastSeenEnvelopeId && envelope.data) {
+            lastSeenEnvelopeId = envelope.envelopeId;
+            activeCallback(envelope.data);
+          }
+        } catch (e) {}
+      });
+
+      if (localChannel) {
+        localChannel.onmessage = (event) => {
+          const envelope = event && event.data;
+          if (!envelope || envelope.topic !== activeTopic || typeof activeCallback !== 'function') return;
+          if (envelope.senderClientId === clientId) return;
+          if (envelope.envelopeId && envelope.envelopeId !== lastSeenEnvelopeId && envelope.data) {
+            lastSeenEnvelopeId = envelope.envelopeId;
+            activeCallback(envelope.data);
+          }
+        };
+      }
+
+      window.__MS_CROSS_DEVICE_BRIDGE = {
+        clientId,
+        publishChat: publishOverRelay,
+        subscribeChat: subscribeOverRelay
+      };
+    })();
   </script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
@@ -1041,23 +1216,25 @@
 
     function connectLiveRoomSync() {
       const sync = window.__MS_LIVE_SYNC;
-      if (!sync || !sync.enabled) {
-        updateNotificationBadge('Pronto para conversar na sala ' + currentPassCode);
-        return;
-      }
-      updateNotificationBadge('Conectado em tempo real • Passe ' + currentPassCode);
-      sync.subscribeChat(currentPassCode, activeChatId, (remoteData) => {
+      const bridge = window.__MS_CROSS_DEVICE_BRIDGE;
+
+      const handleRemoteRoomData = (remoteData) => {
         const chat = chats.find(c => c.id === activeChatId);
         if (!chat || !remoteData) return;
 
         const prevCount = chat.messages.length;
-        const myUid = (sync.user && sync.user.uid) ? sync.user.uid : '';
+        const myClientId = (bridge && bridge.clientId) || '';
+        const myUid = (sync && sync.enabled && sync.user && sync.user.uid) ? sync.user.uid : '';
         const incomingMessages = Array.isArray(remoteData.messages) ? remoteData.messages : [];
 
-        chat.messages = incomingMessages.map(m => ({
-          ...m,
-          mine: myUid ? (m.senderUid === myUid) : Boolean(m.mine)
-        }));
+        chat.messages = incomingMessages.map(m => {
+          const isMineByClient = myClientId && m.senderClientId ? (m.senderClientId === myClientId) : false;
+          const isMineByUid = myUid && m.senderUid ? (m.senderUid === myUid) : false;
+          return {
+            ...m,
+            mine: Boolean(isMineByClient || isMineByUid)
+          };
+        });
 
         if (typeof remoteData.pinnedText === 'string') {
           chat.pinnedText = remoteData.pinnedText;
@@ -1079,16 +1256,36 @@
             triggerAwayNotification(`${latest.sender} • ${chat.name}`, previewText, chat.id);
           }
         }
-      });
+      };
+
+      if (sync && sync.enabled) {
+        updateNotificationBadge('Conectado em tempo real • Passe ' + currentPassCode);
+        sync.subscribeChat(currentPassCode, activeChatId, handleRemoteRoomData);
+      } else {
+        updateNotificationBadge('Sala online ativa • Passe ' + currentPassCode);
+      }
+
+      if (bridge) {
+        bridge.subscribeChat(currentPassCode, activeChatId, handleRemoteRoomData);
+      }
     }
 
     function syncActiveChatToRoom(chat) {
       if (!chat) return;
       window.__MS_GROUP_LOCKED = isGroupLocked;
+      const clientId = (window.__MS_CROSS_DEVICE_BRIDGE && window.__MS_CROSS_DEVICE_BRIDGE.clientId) || 'local-client';
+      chat.messages = (chat.messages || []).map(m => ({
+        ...m,
+        senderClientId: m.senderClientId || (m.mine ? clientId : (m.senderClientId || ''))
+      }));
+
       if (window.__MS_LIVE_SYNC && window.__MS_LIVE_SYNC.enabled) {
         window.__MS_LIVE_SYNC.publishChat(currentPassCode, chat).catch((err) => {
           console.warn('Falha ao publicar mensagem:', err);
         });
+      }
+      if (window.__MS_CROSS_DEVICE_BRIDGE) {
+        window.__MS_CROSS_DEVICE_BRIDGE.publishChat(currentPassCode, chat);
       }
     }
 
