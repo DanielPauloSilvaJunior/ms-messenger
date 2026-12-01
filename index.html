@@ -4,319 +4,378 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MS Messenger — Acesso por QR Code Impresso</title>
-
-  <!-- Favicon oficial MS: fundo cinza, M vermelho e S laranja em negrito -->
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23cbd5e1'/%3E%3Ctext x='50' y='67' text-anchor='middle' font-family='Arial, sans-serif' font-size='52' font-weight='900'%3E%3Ctspan fill='%23dc2626'%3EM%3C/tspan%3E%3Ctspan fill='%23ea580c'%3ES%3C/tspan%3E%3C/text%3E%3C/svg%3E" />
-
-  <!-- Google Fonts -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-
-  <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
-
-  <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
-
-  <!-- QRCode.js -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'ms-messenger-live';
+    const rawConfig = typeof __firebase_config !== 'undefined' ? __firebase_config : '';
+    const customToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : '';
+
+    window.__MS_LIVE_SYNC = {
+      enabled: false,
+      user: null,
+      db: null,
+      appId,
+      unsubscribe: null,
+      publishChat: async () => {},
+      subscribeChat: () => {}
     };
-  </script>
 
-  <style>
-    * {
-      box-sizing: border-box;
+    if (rawConfig) {
+      try {
+        const firebaseConfig = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
+        if (firebaseConfig && firebaseConfig.apiKey) {
+          const app = initializeApp(firebaseConfig);
+          const auth = getAuth(app);
+          const db = getFirestore(app);
+
+          if (customToken) {
+            await signInWithCustomToken(auth, customToken);
+          } else {
+            await signInAnonymously(auth);
+          }
+
+          window.__MS_LIVE_SYNC.enabled = true;
+          window.__MS_LIVE_SYNC.user = auth.currentUser;
+          window.__MS_LIVE_SYNC.db = db;
+
+          window.__MS_LIVE_SYNC.publishChat = async function (passCode, chatObj) {
+            if (!window.__MS_LIVE_SYNC.enabled || !window.__MS_LIVE_SYNC.user || !passCode || !chatObj) return;
+            const safePass = String(passCode).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+            const docRef = doc(db, 'artifacts', appId, 'public', 'data', `ms_room_${safePass}`, chatObj.id);
+            const cleanMessages = (chatObj.messages || []).map(m => ({
+              id: m.id,
+              sender: m.sender || 'Participante',
+              senderUid: m.senderUid || '',
+              role: m.role || 'member',
+              isSystemMessage: Boolean(m.isSystemMessage),
+              type: m.type || 'text',
+              text: m.text || '',
+              audioUrl: m.audioUrl || null,
+              duration: m.duration || '',
+              stickerEmoji: m.stickerEmoji || '',
+              stickerLabel: m.stickerLabel || '',
+              stickerImage: m.stickerImage || '',
+              stickerBg: m.stickerBg || '',
+              time: m.time || '',
+              mine: Boolean(m.mine)
+            }));
+            await setDoc(docRef, {
+              id: chatObj.id,
+              name: chatObj.name,
+              pinnedText: chatObj.pinnedText || '',
+              isGroupLocked: Boolean(window.__MS_GROUP_LOCKED),
+              updatedAt: Date.now(),
+              messages: cleanMessages
+            }, { merge: true });
+          };
+
+          window.__MS_LIVE_SYNC.subscribeChat = function (passCode, chatId, onRemoteUpdate) {
+            if (typeof window.__MS_LIVE_SYNC.unsubscribe === 'function') {
+              window.__MS_LIVE_SYNC.unsubscribe();
+              window.__MS_LIVE_SYNC.unsubscribe = null;
+            }
+            if (!window.__MS_LIVE_SYNC.enabled || !window.__MS_LIVE_SYNC.user || !passCode || !chatId) return;
+            const safePass = String(passCode).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+            const docRef = doc(db, 'artifacts', appId, 'public', 'data', `ms_room_${safePass}`, chatId);
+
+            window.__MS_LIVE_SYNC.unsubscribe = onSnapshot(docRef, (snapshot) => {
+              if (!snapshot.exists()) return;
+              const data = snapshot.data();
+              if (typeof onRemoteUpdate === 'function') {
+                onRemoteUpdate(data);
+              }
+            }, (err) => {
+              console.warn('Erro ao ouvir sala ao vivo:', err);
+            });
+          };
+        }
+      } catch (e) {
+        console.warn('Sincronização em nuvem indisponível no modo atual:', e);
+      }
     }
+  </script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
 
     body {
-      margin: 0;
-      min-height: 100vh;
+      font-family: 'Inter', sans-serif;
       background-color: #0b141a;
       color: #e9edef;
-      font-family: 'Inter', system-ui, sans-serif;
     }
 
-    /* Capa / ícone oficial MS: fundo cinza, M vermelho e S laranja em negrito */
-    .ms-badge {
-      background: linear-gradient(145deg, #e2e8f0, #cbd5e1);
-      border: 2px solid rgba(255, 255, 255, 0.25);
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
-      font-weight: 900;
-      letter-spacing: -0.04em;
-      user-select: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
+    .font-mono-code {
+      font-family: 'JetBrains Mono', monospace;
     }
 
-    .ms-letter-m {
-      color: #dc2626;
-    }
-
-    .ms-letter-s {
-      color: #ea580c;
-    }
-
-    /* Fundo estilo WhatsApp com marca d'água MS em negrito forte */
     .chat-wallpaper {
+      background-color: #0b141a;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+
+    .mc-bubble-mine {
+      background-color: #6f4725;
+      background-image: var(--mc-grass-bg, none);
+      background-size: 100% 100%;
+      background-repeat: no-repeat;
+      border-radius: 12px !important;
+      border: 2px solid rgba(15, 23, 42, 0.7) !important;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.38);
       position: relative;
-      background-color: #111b21;
-      background-image:
-        radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-        radial-gradient(rgba(255, 255, 255, 0.025) 1px, #111b21 1px);
-      background-size: 28px 28px;
-      background-position: 0 0, 14px 14px;
+      text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 0.65);
     }
 
-    .ms-watermark {
-      position: sticky;
-      top: 50%;
-      transform: translateY(-50%);
-      margin: 0 auto;
-      width: fit-content;
-      pointer-events: none;
-      z-index: 0;
-      display: flex;
-      justify-content: center;
+    .mc-bubble-other {
+      background-color: #4f5256;
+      background-image: var(--mc-diamond-bg, none);
+      background-size: 100% 100%;
+      background-repeat: no-repeat;
+      border-radius: 12px !important;
+      border: 2px solid rgba(15, 23, 42, 0.75) !important;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
+      position: relative;
+      text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.92), 0 0 6px rgba(0, 0, 0, 0.7);
     }
 
-    .ms-watermark-box {
-      padding: 18px 34px;
-      border-radius: 28px;
-      background: rgba(203, 213, 225, 0.08);
-      border: 1.5px solid rgba(203, 213, 225, 0.14);
-      font-size: clamp(3.5rem, 11vw, 7rem);
-      font-weight: 900;
-      line-height: 1;
-      letter-spacing: -0.05em;
+    .mc-bubble-site {
+      background-color: #c8a27a;
+      background-image: var(--mc-site-msg-bg, none);
+      background-size: 100% 100%;
+      background-repeat: no-repeat;
+      border-radius: 12px !important;
+      border: 2px solid rgba(30, 20, 12, 0.8) !important;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
+      position: relative;
+      text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.95), 0 0 6px rgba(0, 0, 0, 0.75);
     }
 
-    .ms-watermark-m {
-      color: rgba(220, 38, 38, 0.24);
-    }
-
-    .ms-watermark-s {
-      color: rgba(234, 88, 12, 0.24);
+    .mc-sticker-frame {
+      border-radius: 0px !important;
+      border: 3px solid #2b2e33 !important;
+      box-shadow:
+        inset 2px 2px 0px rgba(255, 255, 255, 0.14),
+        0 3px 0 rgba(0, 0, 0, 0.35);
     }
 
     #qrcode-preview-box img,
     #qrcode-preview-box canvas {
       margin: 0 auto;
-      border-radius: 12px;
+      border-radius: 0.75rem;
     }
 
     @media print {
-      body > *:not(#print-pass-modal) {
-        display: none !important;
+      body * {
+        visibility: hidden;
       }
-      #print-pass-modal {
-        position: static !important;
+      #printable-pass-card,
+      #printable-pass-card * {
+        visibility: visible;
+      }
+      #printable-pass-card {
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        width: 360px;
+        height: fit-content;
         background: #ffffff !important;
-        padding: 0 !important;
-        display: flex !important;
+        color: #0f172a !important;
+        border: 2px dashed #64748b !important;
+        box-shadow: none !important;
       }
       .no-print {
         display: none !important;
       }
-      .printable-card {
-        box-shadow: none !important;
-        border: 2px dashed #64748b !important;
-      }
     }
   </style>
 </head>
-<body>
+<body class="min-h-screen antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
 
-  <!-- ===================================================================== -->
-  <!-- TELA INICIAL INTUITIVA (BLOQUEIO POR CÓDIGO DO QR CODE IMPRESSO)      -->
-  <!-- ===================================================================== -->
-  <section id="lock-screen" class="min-h-screen flex flex-col justify-between bg-gradient-to-br from-[#0b141a] via-[#0f1d24] to-[#091014]">
-    <!-- Barra superior -->
-    <header class="w-full border-b border-white/10 bg-[#111b21]/85 backdrop-blur-md">
-      <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <div class="ms-badge w-10 h-10 rounded-xl text-lg">
-            <span class="ms-letter-m">M</span><span class="ms-letter-s">S</span>
-          </div>
-          <div>
-            <div class="font-extrabold text-white text-sm sm:text-base leading-tight">MS Messenger</div>
-            <div class="text-[11px] text-emerald-400 font-medium">Acesso por QR Code Impresso</div>
-          </div>
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-3 rounded-2xl bg-slate-900/95 border border-emerald-500/40 px-4 py-3 text-sm text-white shadow-2xl backdrop-blur-md">
+    <span id="toast-dot" class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+    <span id="toast-msg">Mensagem</span>
+  </div>
+
+  <!-- TELA 1: ACESSO POR QR CODE IMPRESSO -->
+  <div id="lock-screen" class="min-h-screen flex flex-col justify-between bg-gradient-to-br from-[#091118] via-[#0d1922] to-[#081312]">
+    <header class="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-3 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-slate-300 border border-slate-400/70 shadow-md flex items-center justify-center select-none">
+          <span class="text-xl font-black tracking-tighter">
+            <span class="text-red-600">M</span><span class="text-orange-500">S</span>
+          </span>
         </div>
-
-        <button
-          type="button"
-          onclick="openPassModal()"
-          class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs sm:text-sm font-semibold text-white transition cursor-pointer"
-        >
-          <i data-lucide="printer" class="w-4 h-4 text-emerald-400"></i>
-          <span>Gerar / Imprimir QR</span>
-        </button>
+        <div>
+          <div class="font-extrabold text-white tracking-tight text-lg leading-none">MS Messenger</div>
+          <div class="text-xs text-slate-400 mt-1">Acesso exclusivo via QR Code impresso</div>
+        </div>
       </div>
+
+      <button
+        type="button"
+        onclick="openPrintPassModal()"
+        class="inline-flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-white transition cursor-pointer"
+      >
+        <i data-lucide="printer" class="w-4 h-4 text-emerald-400"></i>
+        <span>Gerar / Imprimir QR</span>
+      </button>
     </header>
 
-    <!-- Conteúdo central -->
-    <main class="max-w-5xl w-full mx-auto px-4 sm:px-6 py-10 my-auto">
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+    <main class="w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+      <section class="lg:col-span-6 space-y-6">
+        <div class="inline-flex items-center gap-2 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-1.5 text-xs font-semibold text-emerald-300">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          Credencial Física • Mensagens Diretas e Áudio
+        </div>
 
-        <!-- Coluna esquerda: Boas-vindas visuais e como funciona -->
-        <div class="lg:col-span-6 rounded-3xl bg-[#111b21] border border-white/10 p-6 sm:p-8 flex flex-col justify-between shadow-2xl">
-          <div>
-            <div class="flex items-center gap-4 mb-6">
-              <div class="ms-badge w-16 h-16 rounded-2xl text-3xl shrink-0">
-                <span class="ms-letter-m">M</span><span class="ms-letter-s">S</span>
-              </div>
-              <div>
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 mb-1.5">
-                  <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
-                  Passe Físico Obrigatório
-                </span>
-                <h1 class="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                  MS Messenger
-                </h1>
-              </div>
-            </div>
+        <h1 class="text-3xl sm:text-5xl font-black tracking-tight text-white leading-[1.12]">
+          Converse de forma privada com o seu <span class="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-teal-300">QR Code Impresso</span>.
+        </h1>
 
-            <p class="text-slate-300 text-sm sm:text-base leading-relaxed mb-6">
-              Entre nas conversas e no <strong class="text-white">Grupo Particular</strong> usando o <strong class="text-emerald-400">QR Code impresso</strong> entregue por você. Sem câmera ou envio de foto no site.
-            </p>
+        <p class="text-slate-300 text-sm sm:text-base leading-relaxed max-w-xl">
+          Este espaço não utiliza câmera nem envio de imagem no site. Cada participante entra apontando a câmera do celular para o cartão impresso por você ou digitando o código do passe.
+        </p>
 
-            <div class="space-y-3">
-              <div class="flex items-center gap-3.5 p-3.5 rounded-2xl bg-[#18242c] border border-white/5">
-                <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 font-bold text-sm flex items-center justify-center shrink-0">1</div>
-                <div class="text-xs sm:text-sm text-slate-200">
-                  Entregue o cartão com o <strong class="text-white">QR Code impresso</strong> para a pessoa convidada.
-                </div>
-              </div>
-
-              <div class="flex items-center gap-3.5 p-3.5 rounded-2xl bg-[#18242c] border border-white/5">
-                <div class="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-300 font-bold text-sm flex items-center justify-center shrink-0">2</div>
-                <div class="text-xs sm:text-sm text-slate-200">
-                  Ela digita o código impresso no cartão para abrir o chat estilo WhatsApp.
-                </div>
-              </div>
-
-              <div class="flex items-center gap-3.5 p-3.5 rounded-2xl bg-[#18242c] border border-white/5">
-                <div class="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-300 font-bold text-sm flex items-center justify-center shrink-0">3</div>
-                <div class="text-xs sm:text-sm text-slate-200">
-                  Receba notificações a cada nova mensagem quando estiver fora da aba do site.
-                </div>
-              </div>
-            </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+          <div class="rounded-2xl bg-white/[0.04] border border-white/10 p-4">
+            <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-300 font-bold flex items-center justify-center text-sm mb-3">1</div>
+            <div class="font-bold text-white text-sm">Receba o Cartão</div>
+            <p class="text-xs text-slate-400 mt-1 leading-relaxed">Pegue em mãos o cartão MS impresso com o QR Code e o código VIP.</p>
           </div>
 
-          <div class="mt-7 pt-5 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+          <div class="rounded-2xl bg-white/[0.04] border border-white/10 p-4">
+            <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-300 font-bold flex items-center justify-center text-sm mb-3">2</div>
+            <div class="font-bold text-white text-sm">Aponte ou Digite</div>
+            <p class="text-xs text-slate-400 mt-1 leading-relaxed">Leia o QR com a câmera do celular ou digite o código do passe ao lado.</p>
+          </div>
+
+          <div class="rounded-2xl bg-white/[0.04] border border-white/10 p-4">
+            <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-300 font-bold flex items-center justify-center text-sm mb-3">3</div>
+            <div class="font-bold text-white text-sm">Converse e Avise</div>
+            <p class="text-xs text-slate-400 mt-1 leading-relaxed">Envie textos e áudios, e receba alertas mesmo quando estiver fora do site.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="lg:col-span-6">
+        <div class="max-w-md mx-auto rounded-3xl bg-[#111b21]/95 border border-white/10 p-6 sm:p-8 shadow-2xl backdrop-blur-xl">
+          <div class="flex items-center justify-between mb-6">
+            <div class="flex items-center gap-3">
+              <div class="w-12 h-12 rounded-2xl bg-slate-300 flex items-center justify-center shadow-inner">
+                <span class="text-2xl font-black tracking-tighter">
+                  <span class="text-red-600">M</span><span class="text-orange-500">S</span>
+                </span>
+              </div>
+              <div>
+                <h2 class="text-lg font-extrabold text-white">Validar Passe Impresso</h2>
+                <p class="text-xs text-slate-400">Digite o código impresso no cartão</p>
+              </div>
+            </div>
+            <span class="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 border border-emerald-500/30">
+              VIP
+            </span>
+          </div>
+
+          <form id="pass-form" onsubmit="handleUnlockSubmit(event)" class="space-y-4">
+            <div>
+              <label for="pass-code-input" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                Código do QR Code Impresso
+              </label>
+              <div class="relative">
+                <input
+                  id="pass-code-input"
+                  type="text"
+                  value="ACESSO-VIP-2026"
+                  placeholder="Ex: ACESSO-VIP-2026"
+                  autocomplete="off"
+                  class="w-full rounded-2xl bg-[#0b141a] border border-white/15 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 px-4 py-3.5 text-base font-mono-code font-bold text-white uppercase tracking-wider outline-none transition"
+                />
+                <button
+                  type="button"
+                  onclick="fillDefaultCode()"
+                  class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-xl bg-white/10 hover:bg-white/15 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition cursor-pointer"
+                >
+                  Padrão
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              class="w-full rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-extrabold py-3.5 px-5 text-sm sm:text-base shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <i data-lucide="unlock" class="w-4 h-4"></i>
+              <span>Entrar na Conversa</span>
+            </button>
+          </form>
+
+          <div class="mt-6 pt-5 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+            <span class="text-slate-400">
+              Código ativo: <strong class="text-slate-200 font-mono-code" id="active-code-hint">ACESSO-VIP-2026</strong>
+            </span>
             <button
               type="button"
-              onclick="openPassModal()"
-              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+              onclick="openPrintPassModal()"
+              class="inline-flex items-center gap-1.5 font-semibold text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
             >
-              <i data-lucide="printer" class="w-4 h-4 text-emerald-400"></i>
+              <i data-lucide="qr-code" class="w-4 h-4"></i>
               <span>Imprimir Cartão QR</span>
             </button>
-            <span class="text-[11px] text-slate-400 font-mono">100% livre de anúncios</span>
           </div>
         </div>
-
-        <!-- Coluna direita: Cartão de entrada rápida -->
-        <div class="lg:col-span-6 rounded-3xl bg-[#111b21] border border-white/10 p-6 sm:p-8 flex flex-col justify-center shadow-2xl">
-          <div class="max-w-md w-full mx-auto">
-            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-xs font-semibold mb-4">
-              <i data-lucide="ticket" class="w-3.5 h-3.5"></i>
-              <span>Liberar Conversa</span>
-            </div>
-
-            <h2 class="text-xl sm:text-2xl font-extrabold text-white mb-2">
-              Digite o código do QR impresso
-            </h2>
-            <p class="text-xs sm:text-sm text-slate-400 mb-6">
-              Insira o código impresso no seu passe para acessar o mensageiro.
-            </p>
-
-            <form onsubmit="handleUnlockForm(event)" class="space-y-4">
-              <div>
-                <label for="pass-code-input" class="block text-xs font-semibold text-slate-300 mb-2">
-                  Código do Passe
-                </label>
-                <div class="relative">
-                  <input
-                    id="pass-code-input"
-                    type="text"
-                    required
-                    autocomplete="off"
-                    value="ACESSO-VIP-2026"
-                    placeholder="Ex: ACESSO-VIP-2026"
-                    class="w-full rounded-2xl bg-[#0b141a] border border-white/15 focus:border-emerald-400 px-4 py-3.5 text-sm sm:text-base font-mono font-bold uppercase text-white placeholder-slate-500 focus:outline-none transition"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                class="w-full py-3.5 px-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
-              >
-                <i data-lucide="message-circle" class="w-5 h-5"></i>
-                <span>Entrar na Conversa</span>
-              </button>
-            </form>
-
-            <div class="mt-6 p-4 rounded-2xl bg-[#0b141a]/90 border border-white/10 flex items-center justify-between gap-3">
-              <div>
-                <div class="text-[11px] text-slate-400">Código padrão do passe impresso</div>
-                <div class="font-mono text-xs sm:text-sm font-bold text-emerald-400">ACESSO-VIP-2026</div>
-              </div>
-              <button
-                type="button"
-                onclick="fillDefaultCodeAndEnter()"
-                class="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold transition cursor-pointer shrink-0"
-              >
-                Testar agora
-              </button>
-            </div>
-          </div>
-        </div>
-
-      </div>
+      </section>
     </main>
 
-    <footer class="py-4 px-4 text-center text-xs text-slate-500 border-t border-white/5">
-      MS Messenger • Acesso exclusivo por QR Code impresso
+    <footer class="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 text-center sm:text-left flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <span>MS Messenger • Credenciais físicas exclusivas</span>
+      <span>Notificações ativas mesmo quando a aba estiver minimizada</span>
     </footer>
-  </section>
+  </div>
 
-  <!-- ===================================================================== -->
-  <!-- TELA DESBLOQUEADA: MENSAGEIRO ESTILO WHATSAPP + GRUPO DO DONO         -->
-  <!-- ===================================================================== -->
-  <section id="messenger-screen" class="hidden h-screen flex flex-col bg-[#0b141a] overflow-hidden">
-    <!-- Barra superior -->
-    <header class="h-14 px-3 sm:px-4 bg-[#202c33] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
-      <div class="flex items-center gap-2.5 min-w-0">
-        <div class="ms-badge w-9 h-9 rounded-xl text-base shrink-0">
-          <span class="ms-letter-m">M</span><span class="ms-letter-s">S</span>
+  <!-- TELA 2: MENSAGEIRO MS -->
+  <div id="messenger-screen" class="hidden h-screen flex flex-col bg-[#0b141a]">
+    <header class="h-16 px-4 bg-[#111b21] border-b border-white/10 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-slate-300 flex items-center justify-center shadow">
+          <span class="text-lg font-black tracking-tighter">
+            <span class="text-red-600">M</span><span class="text-orange-500">S</span>
+          </span>
         </div>
-        <div class="min-w-0">
-          <div class="font-bold text-sm text-white truncate">MS Messenger</div>
-          <div id="active-pass-label" class="text-[11px] font-mono text-emerald-400 truncate">PASSE: ACESSO-VIP-2026</div>
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-white text-sm sm:text-base">MS Messenger</span>
+            <span id="session-badge" class="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-mono-code font-bold text-emerald-300">
+              ACESSO-VIP-2026
+            </span>
+          </div>
+          <div class="text-[11px] text-slate-400 flex items-center gap-1.5">
+            <span id="notif-status-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+            <span id="notif-status-text">Notificações prontas para fora do site</span>
+          </div>
         </div>
       </div>
 
       <div class="flex items-center gap-2">
         <button
           type="button"
-          onclick="openPassModal()"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200 transition cursor-pointer"
+          onclick="requestAwayNotifications()"
+          class="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 px-3 py-2 text-xs font-semibold text-slate-200 transition cursor-pointer"
+          title="Ativar notificações do navegador quando estiver fora do site"
+        >
+          <i data-lucide="bell" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span>Alertas</span>
+        </button>
+
+        <button
+          type="button"
+          onclick="openPrintPassModal()"
+          class="inline-flex items-center gap-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 px-3 py-2 text-xs font-semibold text-slate-200 transition cursor-pointer"
+          title="Imprimir novo Passe QR"
         >
           <i data-lucide="printer" class="w-3.5 h-3.5 text-emerald-400"></i>
           <span class="hidden sm:inline">Imprimir QR</span>
@@ -325,7 +384,7 @@
         <button
           type="button"
           onclick="openOwnerModal()"
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-bold text-amber-300 transition cursor-pointer"
+          class="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 px-3 py-2 text-xs font-bold text-amber-300 transition cursor-pointer"
         >
           <span>👑</span>
           <span>Painel do Dono</span>
@@ -333,234 +392,434 @@
 
         <button
           type="button"
-          onclick="lockSite()"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-xs font-semibold text-rose-300 transition cursor-pointer"
+          onclick="lockMessenger()"
+          class="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-3 py-2 text-xs font-semibold text-rose-300 transition cursor-pointer"
+          title="Sair / Bloquear"
         >
-          <i data-lucide="lock" class="w-3.5 h-3.5"></i>
-          <span class="hidden sm:inline">Bloquear</span>
+          <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
         </button>
       </div>
     </header>
 
-    <!-- Corpo principal: Lista de conversas + Área da conversa -->
-    <div class="flex-1 flex min-h-0">
-      <!-- Barra lateral de conversas -->
-      <aside id="sidebar-panel" class="w-full md:w-80 lg:w-96 bg-[#111b21] border-r border-white/10 flex flex-col shrink-0">
-        <div class="p-3 border-b border-white/10 flex items-center justify-between">
-          <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Conversas</span>
-          <span id="role-pill" class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700 text-slate-200">
-            👤 Membro Comum
-          </span>
+    <div class="flex-1 flex overflow-hidden">
+      <aside id="sidebar-chats" class="w-full md:w-80 lg:w-96 bg-[#111b21] border-r border-white/10 flex flex-col shrink-0">
+        <div class="p-3 border-b border-white/10">
+          <div class="text-xs font-bold uppercase tracking-wider text-slate-400 px-1">Conversas Autorizadas</div>
         </div>
-
         <div id="chat-list" class="flex-1 overflow-y-auto divide-y divide-white/5"></div>
       </aside>
 
-      <!-- Janela da conversa ativa -->
-      <main id="chat-main-panel" class="hidden md:flex flex-1 flex-col min-w-0">
-        <!-- Cabeçalho da conversa -->
-        <div class="h-16 px-4 bg-[#202c33] border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
-          <div class="flex items-center gap-3 min-w-0">
+      <section id="chat-pane" class="hidden md:flex flex-1 flex-col relative chat-wallpaper overflow-hidden">
+        <div class="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-[0.07]">
+          <span class="text-[160px] sm:text-[230px] font-black tracking-tighter">
+            <span class="text-red-500">M</span><span class="text-orange-400">S</span>
+          </span>
+        </div>
+
+        <div class="relative z-10 h-14 px-4 bg-[#111b21]/95 border-b border-white/10 flex items-center justify-between">
+          <div class="flex items-center gap-3">
             <button
               type="button"
-              onclick="showSidebarMobile()"
-              class="md:hidden p-1.5 rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer"
+              onclick="backToChatListMobile()"
+              class="md:hidden rounded-lg p-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
             >
               <i data-lucide="arrow-left" class="w-5 h-5"></i>
             </button>
-            <div id="active-chat-avatar" class="ms-badge w-10 h-10 rounded-full text-base shrink-0">
-              <span class="ms-letter-m">M</span><span class="ms-letter-s">S</span>
+            <div id="active-chat-avatar" class="w-9 h-9 rounded-full bg-emerald-600/30 border border-emerald-400/30 flex items-center justify-center font-bold text-sm text-emerald-200">
+              MS
             </div>
-            <div class="min-w-0">
-              <div id="active-chat-title" class="font-bold text-sm sm:text-base text-white truncate">Grupo Particular MS</div>
-              <div id="active-chat-subtitle" class="text-xs text-emerald-400 truncate">Grupo exclusivo</div>
+            <div>
+              <div id="active-chat-title" class="font-bold text-white text-sm">Grupo Particular MS</div>
+              <div id="active-chat-subtitle" class="text-[11px] text-slate-400">Dono e convidados com passe impresso</div>
             </div>
           </div>
 
           <button
             type="button"
-            onclick="simulateIncomingTestMessage()"
-            class="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold transition cursor-pointer shrink-0"
-            title="Simula chegada de mensagem para testar notificação fora do site"
+            onclick="simulateIncomingMessage()"
+            class="rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition cursor-pointer"
           >
             Simular mensagem
           </button>
         </div>
 
-        <!-- Faixa de recado fixado pelo dono -->
-        <div id="pinned-banner" class="hidden px-4 py-2 bg-[#182229] border-b border-amber-500/30 text-xs text-amber-200 flex items-center gap-2 shrink-0">
+        <div id="pinned-banner" class="hidden relative z-10 px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2 text-xs text-amber-200">
           <span>📌</span>
           <span id="pinned-banner-text" class="truncate"></span>
         </div>
 
-        <!-- Área de mensagens com marca d'água MS em negrito no fundo -->
-        <div id="messages-area" class="chat-wallpaper flex-1 overflow-y-auto px-4 py-5 space-y-3">
-          <div class="ms-watermark">
-            <div class="ms-watermark-box">
-              <span class="ms-watermark-m">M</span><span class="ms-watermark-s">S</span>
+        <div id="messages-container" class="relative z-10 flex-1 overflow-y-auto p-4 space-y-3"></div>
+
+        <div class="relative z-10 p-3 bg-[#111b21] border-t border-white/10">
+          <div id="sticker-picker" class="hidden mb-2.5 rounded-2xl bg-[#182229] border border-white/10 p-3 shadow-2xl">
+            <div class="flex items-center justify-between mb-2 px-1">
+              <span class="text-xs font-bold uppercase tracking-wider text-emerald-400">Figurinhas MS</span>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  id="toggle-create-sticker-btn"
+                  onclick="toggleCreateStickerForm()"
+                  class="inline-flex items-center gap-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition cursor-pointer"
+                  title="Criar nova figurinha personalizada"
+                >
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>Criar figurinha</span>
+                </button>
+                <button
+                  type="button"
+                  onclick="toggleStickerPicker(false)"
+                  class="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  title="Fechar figurinhas"
+                >
+                  <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+              </div>
             </div>
-          </div>
-          <div id="messages-list" class="relative z-10 space-y-2.5 max-w-4xl mx-auto"></div>
-        </div>
 
-        <!-- Barra de envio -->
-        <div class="p-3 bg-[#202c33] border-t border-white/10 shrink-0">
-          <div id="locked-group-notice" class="hidden text-center text-xs font-semibold text-amber-300 py-2">
-            🔒 Grupo trancado pelo Dono. Apenas o dono pode enviar mensagens agora.
+            <form id="create-sticker-form" onsubmit="createCustomSticker(event)" class="hidden mb-3 rounded-2xl bg-[#111b21] border border-emerald-500/25 p-3 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-extrabold text-white">Nova Figurinha Personalizada</span>
+                <div class="flex items-center gap-1 bg-[#0b141a] p-1 rounded-xl border border-white/10">
+                  <button
+                    type="button"
+                    id="sticker-mode-emoji-btn"
+                    onclick="setCustomStickerMode('emoji')"
+                    class="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/20 text-emerald-300 cursor-pointer"
+                  >
+                    Emoji
+                  </button>
+                  <button
+                    type="button"
+                    id="sticker-mode-gallery-btn"
+                    onclick="setCustomStickerMode('gallery')"
+                    class="px-2 py-1 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    Galeria
+                  </button>
+                  <button
+                    type="button"
+                    id="sticker-mode-draw-btn"
+                    onclick="setCustomStickerMode('draw')"
+                    class="px-2 py-1 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    Desenhar
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                <div class="sm:col-span-3 flex flex-col items-center justify-center">
+                  <div
+                    id="custom-sticker-preview"
+                    class="w-16 h-16 rounded-2xl bg-emerald-500/20 border border-white/15 flex items-center justify-center text-3xl font-black text-white shadow-inner select-none overflow-hidden"
+                  >
+                    😎
+                  </div>
+                  <span id="custom-sticker-preview-label" class="text-[10px] text-slate-300 mt-1 truncate max-w-full">Minha Figurinha</span>
+                </div>
+
+                <div class="sm:col-span-9 space-y-2">
+                  <div id="sticker-input-emoji-box" class="grid grid-cols-2 gap-2">
+                    <input
+                      id="custom-sticker-emoji"
+                      type="text"
+                      maxlength="6"
+                      value="😎"
+                      oninput="updateCustomStickerPreview()"
+                      placeholder="Emoji ou sigla"
+                      class="rounded-xl bg-[#0b141a] border border-white/15 focus:border-emerald-400 px-2.5 py-1.5 text-sm text-white outline-none"
+                    />
+                    <input
+                      id="custom-sticker-label"
+                      type="text"
+                      maxlength="16"
+                      value="Minha Figurinha"
+                      oninput="updateCustomStickerPreview()"
+                      placeholder="Nome da figurinha"
+                      class="rounded-xl bg-[#0b141a] border border-white/15 focus:border-emerald-400 px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+
+                  <div id="sticker-input-gallery-box" class="hidden space-y-2">
+                    <div class="flex items-center gap-2">
+                      <label
+                        for="custom-sticker-file"
+                        class="flex-1 rounded-xl bg-[#0b141a] hover:bg-white/5 border border-dashed border-emerald-400/50 px-3 py-2 text-xs font-semibold text-emerald-300 text-center cursor-pointer transition truncate"
+                      >
+                        🖼️ Escolher foto/imagem da galeria
+                      </label>
+                      <input
+                        id="custom-sticker-file"
+                        type="file"
+                        accept="image/*"
+                        onchange="handleGalleryStickerSelect(event)"
+                        class="hidden"
+                      />
+                    </div>
+                    <input
+                      id="custom-sticker-gallery-label"
+                      type="text"
+                      maxlength="16"
+                      value="Figurinha Foto"
+                      oninput="updateCustomStickerPreview()"
+                      placeholder="Nome da figurinha"
+                      class="w-full rounded-xl bg-[#0b141a] border border-white/15 focus:border-emerald-400 px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+
+                  <div id="sticker-input-draw-box" class="hidden space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <canvas
+                        id="sticker-draw-canvas"
+                        width="140"
+                        height="110"
+                        class="rounded-xl bg-white border border-white/20 touch-none cursor-crosshair shrink-0"
+                      ></canvas>
+                      <div class="flex-1 space-y-2">
+                        <div class="flex items-center gap-1.5">
+                          <button type="button" onclick="setDrawColor('#0f172a')" class="w-5 h-5 rounded-full bg-slate-900 border border-white/40 cursor-pointer" title="Preto"></button>
+                          <button type="button" onclick="setDrawColor('#dc2626')" class="w-5 h-5 rounded-full bg-red-600 border border-white/30 cursor-pointer" title="Vermelho"></button>
+                          <button type="button" onclick="setDrawColor('#ea580c')" class="w-5 h-5 rounded-full bg-orange-600 border border-white/30 cursor-pointer" title="Laranja"></button>
+                          <button type="button" onclick="setDrawColor('#16a34a')" class="w-5 h-5 rounded-full bg-green-600 border border-white/30 cursor-pointer" title="Verde"></button>
+                          <button type="button" onclick="setDrawColor('#2563eb')" class="w-5 h-5 rounded-full bg-blue-600 border border-white/30 cursor-pointer" title="Azul"></button>
+                          <button
+                            type="button"
+                            onclick="clearStickerDrawCanvas()"
+                            class="ml-auto rounded-lg bg-white/10 hover:bg-white/15 px-2 py-1 text-[10px] font-bold text-slate-200 cursor-pointer"
+                          >
+                            Limpar
+                          </button>
+                        </div>
+                        <input
+                          id="custom-sticker-draw-label"
+                          type="text"
+                          maxlength="16"
+                          value="Meu Desenho"
+                          oninput="updateCustomStickerPreview()"
+                          placeholder="Nome do desenho"
+                          class="w-full rounded-xl bg-[#0b141a] border border-white/15 focus:border-emerald-400 px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center justify-between gap-2">
+                    <div id="custom-sticker-colors" class="flex items-center gap-1.5">
+                      <button type="button" data-bg="bg-emerald-500/20 border-emerald-400/40" onclick="selectCustomStickerColor(this)" class="w-5 h-5 rounded-full bg-emerald-500/50 border-2 border-white cursor-pointer" title="Verde"></button>
+                      <button type="button" data-bg="bg-rose-500/20 border-rose-400/40" onclick="selectCustomStickerColor(this)" class="w-5 h-5 rounded-full bg-rose-500/50 border border-white/20 cursor-pointer" title="Vermelho"></button>
+                      <button type="button" data-bg="bg-amber-500/20 border-amber-400/40" onclick="selectCustomStickerColor(this)" class="w-5 h-5 rounded-full bg-amber-500/50 border border-white/20 cursor-pointer" title="Laranja"></button>
+                      <button type="button" data-bg="bg-sky-500/20 border-sky-400/40" onclick="selectCustomStickerColor(this)" class="w-5 h-5 rounded-full bg-sky-500/50 border border-white/20 cursor-pointer" title="Azul"></button>
+                      <button type="button" data-bg="bg-purple-500/20 border-purple-400/40" onclick="selectCustomStickerColor(this)" class="w-5 h-5 rounded-full bg-purple-500/50 border border-white/20 cursor-pointer" title="Roxo"></button>
+                    </div>
+
+                    <button
+                      type="submit"
+                      class="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-3 py-1.5 text-xs transition cursor-pointer shrink-0"
+                    >
+                      Salvar e Usar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </form>
+
+            <div id="sticker-grid" class="grid grid-cols-6 sm:grid-cols-8 gap-2 max-h-44 overflow-y-auto pr-1"></div>
           </div>
 
-          <form id="message-form" onsubmit="handleSendMessage(event)" class="flex items-center gap-2 max-w-4xl mx-auto">
+          <form id="message-form" onsubmit="sendUserMessage(event)" class="flex items-center gap-2">
+            <button
+              type="button"
+              id="sticker-btn"
+              onclick="toggleStickerPicker()"
+              class="rounded-2xl bg-[#202c33] hover:bg-white/10 border border-white/10 text-amber-300 p-3 transition cursor-pointer shrink-0"
+              title="Enviar figurinha"
+            >
+              <i data-lucide="sticker" class="w-5 h-5"></i>
+            </button>
             <input
               id="message-input"
               type="text"
-              placeholder="Digite uma mensagem..."
-              autocomplete="off"
-              class="flex-1 rounded-2xl bg-[#2a3942] px-4 py-2.5 text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+              placeholder="Escreva uma mensagem..."
+              class="flex-1 rounded-2xl bg-[#202c33] border border-white/10 focus:border-emerald-400 px-4 py-3 text-sm text-white placeholder-slate-400 outline-none"
             />
             <button
-              type="submit"
-              class="p-2.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition cursor-pointer shrink-0"
-              aria-label="Enviar mensagem"
+              type="button"
+              id="record-audio-btn"
+              onclick="startAudioRecording()"
+              class="rounded-2xl bg-[#202c33] hover:bg-white/10 border border-white/10 text-emerald-400 p-3 transition cursor-pointer shrink-0"
+              title="Gravar mensagem de áudio"
             >
-              <i data-lucide="send" class="w-4 h-4"></i>
+              <i data-lucide="mic" class="w-5 h-5"></i>
+            </button>
+            <button
+              type="submit"
+              id="send-btn"
+              class="rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold p-3 transition cursor-pointer shrink-0"
+              title="Enviar mensagem"
+            >
+              <i data-lucide="send" class="w-5 h-5"></i>
             </button>
           </form>
-        </div>
-      </main>
-    </div>
-  </section>
 
-  <!-- ===================================================================== -->
-  <!-- MODAL: GERAR / IMPRIMIR PASSA QR FÍSICO                               -->
-  <!-- ===================================================================== -->
-  <div id="print-pass-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 items-center justify-center">
-    <div class="printable-card bg-white text-slate-900 rounded-3xl max-w-sm w-full p-6 shadow-2xl">
-      <div class="flex items-center justify-between mb-4 no-print">
-        <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Cartão QR Impresso</span>
-        <button type="button" onclick="closePassModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 cursor-pointer">
-          <i data-lucide="x" class="w-4 h-4"></i>
+          <div id="recording-bar" class="hidden items-center justify-between gap-3 rounded-2xl bg-[#202c33] border border-rose-500/40 px-4 py-2.5">
+            <div class="flex items-center gap-2.5">
+              <span class="w-3 h-3 rounded-full bg-rose-500 animate-ping"></span>
+              <span class="text-xs sm:text-sm font-bold text-rose-300">Gravando áudio...</span>
+              <span id="recording-timer" class="font-mono-code text-xs sm:text-sm font-bold text-white bg-black/30 px-2 py-0.5 rounded-lg">00:00</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                onclick="cancelAudioRecording()"
+                class="rounded-xl bg-white/10 hover:bg-white/15 px-3 py-2 text-xs font-semibold text-slate-200 transition cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onclick="finishAndSendAudio()"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 transition cursor-pointer"
+              >
+                <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                <span>Enviar Áudio</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- MODAL: GERAR E IMPRIMIR PASSE QR -->
+  <div id="print-pass-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+    <div class="w-full max-w-md rounded-3xl bg-[#111b21] border border-white/15 p-6 shadow-2xl space-y-5">
+      <div class="flex items-center justify-between no-print">
+        <h3 class="text-lg font-extrabold text-white">Passe QR para Impressão</h3>
+        <button type="button" onclick="closePassModal()" class="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
         </button>
       </div>
 
-      <div class="text-center">
-        <div class="ms-badge w-14 h-14 rounded-2xl text-2xl mx-auto mb-3">
-          <span class="ms-letter-m">M</span><span class="ms-letter-s">S</span>
+      <div id="printable-pass-card" class="rounded-2xl bg-white text-slate-900 p-6 text-center border-2 border-dashed border-slate-300 shadow-inner">
+        <div class="w-16 h-16 mx-auto mb-3 rounded-2xl bg-slate-300 flex items-center justify-center shadow">
+          <span class="text-3xl font-black tracking-tighter">
+            <span class="text-red-600">M</span><span class="text-orange-500">S</span>
+          </span>
         </div>
-        <h3 class="text-lg font-black text-slate-900">MS MESSENGER</h3>
-        <p class="text-xs text-slate-500 mb-4">Passe de acesso impresso</p>
+        <div class="text-lg font-black tracking-tight text-slate-900">MS MESSENGER</div>
+        <div class="text-xs font-semibold text-slate-500 mb-4">Credencial de Acesso Impresso</div>
 
-        <div id="qrcode-preview-box" class="p-3 rounded-2xl bg-slate-50 border border-slate-200 inline-block mb-4"></div>
+        <div id="qrcode-preview-box" class="p-3 bg-white rounded-xl border border-slate-200 inline-block mb-4"></div>
 
-        <div class="py-2 px-3 rounded-xl bg-slate-100 font-mono text-sm font-bold text-slate-900 mb-4">
-          <span id="modal-pass-code">ACESSO-VIP-2026</span>
+        <div class="rounded-xl bg-slate-100 py-2 px-3 font-mono-code text-base font-bold text-slate-900 tracking-wider" id="modal-pass-code">
+          ACESSO-VIP-2026
         </div>
+        <p class="text-[11px] text-slate-500 mt-3">
+          Aponte a câmera ou digite este código no site para entrar na conversa.
+        </p>
       </div>
 
-      <div class="flex gap-2 no-print">
+      <div class="grid grid-cols-3 gap-2.5 no-print">
         <button
           type="button"
           onclick="generateNewPassCode()"
-          class="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer"
+          class="rounded-2xl bg-white/10 hover:bg-white/15 py-3 px-3 text-xs font-bold text-white transition cursor-pointer"
         >
           Novo código
         </button>
         <button
           type="button"
-          onclick="window.print()"
-          class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+          onclick="downloadPrintablePassPNG()"
+          class="rounded-2xl bg-sky-500 hover:bg-sky-400 py-3 px-3 text-xs font-extrabold text-slate-950 transition cursor-pointer"
         >
-          Imprimir agora
+          Baixar PNG
+        </button>
+        <button
+          type="button"
+          onclick="window.print()"
+          class="rounded-2xl bg-emerald-500 hover:bg-emerald-400 py-3 px-3 text-xs font-extrabold text-slate-950 transition cursor-pointer"
+        >
+          Imprimir
         </button>
       </div>
     </div>
   </div>
 
-  <!-- ===================================================================== -->
-  <!-- MODAL: PAINEL DO DONO (CHAVE MESTRA MS2026)                          -->
-  <!-- ===================================================================== -->
-  <div id="owner-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 items-center justify-center">
-    <div class="bg-[#111b21] border border-white/15 text-white rounded-3xl max-w-md w-full p-6 shadow-2xl">
-      <div class="flex items-center justify-between mb-4">
+  <!-- MODAL: PAINEL DO DONO -->
+  <div id="owner-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+    <div class="w-full max-w-md rounded-3xl bg-[#111b21] border border-amber-500/30 p-6 shadow-2xl space-y-5">
+      <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <span class="text-lg">👑</span>
-          <h3 class="font-extrabold text-base">Painel Exclusivo do Dono</h3>
+          <span class="text-xl">👑</span>
+          <h3 class="text-lg font-extrabold text-white">Painel do Dono</h3>
         </div>
-        <button type="button" onclick="closeOwnerModal()" class="p-1.5 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeOwnerModal()" class="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
         </button>
       </div>
 
-      <!-- Login do dono -->
       <div id="owner-auth-box" class="space-y-3">
-        <p class="text-xs text-slate-400">
-          Digite a chave mestra do dono para liberar os controles do grupo particular.
+        <p class="text-xs text-slate-300">
+          Digite a chave de administrador para controlar o <strong>Grupo Particular MS</strong> (chave padrão: <code class="text-amber-300 font-mono-code">MS2026</code>).
         </p>
         <input
           id="owner-key-input"
           type="password"
-          placeholder="Chave mestra (ex: MS2026)"
-          class="w-full rounded-xl bg-[#0b141a] border border-white/15 px-3.5 py-2.5 text-sm font-mono text-white focus:outline-none focus:border-amber-400"
+          placeholder="Chave do Dono (MS2026)"
+          class="w-full rounded-2xl bg-[#0b141a] border border-white/15 px-4 py-3 text-sm text-white outline-none focus:border-amber-400"
         />
         <button
           type="button"
           onclick="authenticateOwner()"
-          class="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm transition cursor-pointer"
+          class="w-full rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold py-3 text-sm transition cursor-pointer"
         >
-          Entrar como Dono
+          Desbloquear Painel do Dono
         </button>
       </div>
 
-      <!-- Controles liberados para o dono -->
       <div id="owner-controls-box" class="hidden space-y-4">
-        <div class="flex items-center justify-between p-3 rounded-2xl bg-[#18242c] border border-white/10">
+        <div class="flex items-center justify-between rounded-2xl bg-white/5 p-3.5 border border-white/10">
           <div>
-            <div class="text-xs font-bold text-amber-300">Modo de visualização</div>
-            <div class="text-[11px] text-slate-400">Alterne para testar restrições de membro</div>
+            <div class="text-xs font-bold text-white">Papel Atual no Chat</div>
+            <div class="text-[11px] text-slate-400" id="role-label">Você está enviando como Dono</div>
           </div>
           <button
             type="button"
-            onclick="toggleRoleView()"
-            class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer"
+            onclick="toggleRole()"
+            class="rounded-xl bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-xs font-bold text-amber-300 cursor-pointer"
           >
-            Trocar papel
+            Alternar Papel
           </button>
         </div>
 
-        <div class="flex items-center justify-between p-3 rounded-2xl bg-[#18242c] border border-white/10">
+        <div class="flex items-center justify-between rounded-2xl bg-white/5 p-3.5 border border-white/10">
           <div>
-            <div class="text-xs font-bold text-white">Trancar grupo particular</div>
-            <div class="text-[11px] text-slate-400">Apenas o dono pode enviar mensagens</div>
+            <div class="text-xs font-bold text-white">Modo Somente Dono no Grupo</div>
+            <div class="text-[11px] text-slate-400" id="lock-group-label">Destrancado (todos falam)</div>
           </div>
           <button
             type="button"
             onclick="toggleGroupLock()"
-            id="lock-group-btn"
-            class="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-extrabold cursor-pointer"
+            class="rounded-xl bg-emerald-500/20 border border-emerald-500/40 px-3 py-1.5 text-xs font-bold text-emerald-300 cursor-pointer"
           >
-            Trancar
+            Trancar / Destrancar
           </button>
         </div>
 
         <div class="space-y-2">
-          <label class="block text-xs font-bold text-slate-300">Enviar mensagem do Dono / Fixar no grupo</label>
+          <label class="text-xs font-bold text-slate-300">Mensagem Fixada no Topo do Grupo</label>
           <div class="flex gap-2">
             <input
-              id="owner-broadcast-input"
+              id="pin-message-input"
               type="text"
-              placeholder="Escreva uma mensagem do dono..."
-              class="flex-1 rounded-xl bg-[#0b141a] border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+              placeholder="Ex: Reunião hoje às 20h!"
+              class="flex-1 rounded-xl bg-[#0b141a] border border-white/15 px-3 py-2 text-xs text-white outline-none"
             />
             <button
               type="button"
-              onclick="sendOwnerMessage(false)"
-              class="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
-            >
-              Enviar
-            </button>
-            <button
-              type="button"
-              onclick="sendOwnerMessage(true)"
-              class="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
+              onclick="updatePinnedMessage()"
+              class="rounded-xl bg-amber-400 text-slate-950 font-bold px-3 py-2 text-xs cursor-pointer"
             >
               Fixar
             </button>
@@ -570,280 +829,1038 @@
     </div>
   </div>
 
-  <!-- Toast de aviso na tela -->
-  <div id="toast-box" class="hidden fixed bottom-5 right-5 z-50 max-w-sm px-4 py-3 rounded-2xl bg-[#202c33] border border-emerald-400/40 text-white text-xs sm:text-sm font-medium shadow-2xl"></div>
-
   <script>
-    const DEFAULT_CODE = 'ACESSO-VIP-2026';
-    const OWNER_MASTER_KEY = 'MS2026';
-
-    let currentPassCode = DEFAULT_CODE;
+    const PUBLISHED_SITE_URL = 'https://danielpaulosilvajunior.github.io/ms-messenger/';
+    let currentPassCode = 'ACESSO-VIP-2026';
+    let isUnlocked = false;
     let isOwnerAuthenticated = false;
-    let currentRole = 'member'; // 'owner' | 'member'
+    let currentRole = 'owner';
     let isGroupLocked = false;
-    let pinnedMessage = 'Bem-vindo ao Grupo Particular MS.';
-    let activeChatId = 'grupo-ms';
-    let notificationPermissionAsked = false;
+    let activeChatId = 'grupo-particular';
+
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let recordingStream = null;
+    let recordingTimerInterval = null;
+    let recordingSeconds = 0;
+
+    const STICKERS = [
+      { id: 'ms-vip', emoji: '👑', label: 'VIP MS' },
+      { id: 'ms-fogo', emoji: '🔥', label: 'Mandou bem' },
+      { id: 'ms-joinha', emoji: '👍', label: 'Fechado' },
+      { id: 'ms-risos', emoji: '😂', label: 'Rindo muito' },
+      { id: 'ms-coracao', emoji: '❤️', label: 'Curtir' },
+      { id: 'ms-palmas', emoji: '👏', label: 'Parabéns' },
+      { id: 'ms-olho', emoji: '👀', label: 'De olho' },
+      { id: 'ms-festa', emoji: '🎉', label: 'Comemorar' },
+      { id: 'ms-chama', emoji: '🚀', label: 'Partiu' },
+      { id: 'ms-ok', emoji: '👌', label: 'Tranquilo' },
+      { id: 'ms-surpresa', emoji: '🤩', label: 'Incrível' },
+      { id: 'ms-cafe', emoji: '☕', label: 'Pausa pro café' },
+      { id: 'ms-musica', emoji: '🎧', label: 'No som' },
+      { id: 'ms-alerta', emoji: '🔔', label: 'Aviso' },
+      { id: 'ms-chave', emoji: '🔑', label: 'Passe liberado' },
+      { id: 'ms-paz', emoji: '✌️', label: 'Tudo certo' }
+    ];
 
     const chats = [
       {
-        id: 'grupo-ms',
-        title: 'Grupo Particular MS',
-        subtitle: 'Grupo exclusivo • Fundo MS',
-        isGroup: true,
-        unread: 0,
+        id: 'grupo-particular',
+        name: 'Grupo Particular MS',
+        avatar: 'MS',
+        subtitle: 'Grupo exclusivo • Dono e convidados',
+        isPrivateGroup: true,
+        pinnedText: 'Bem-vindos! Apenas quem recebeu o QR Code impresso participa deste grupo.',
         messages: [
-          { sender: 'Dono MS', isOwner: true, text: 'Grupo particular ativo. Somente quem recebeu o QR Code impresso acessa.', time: '09:00' },
-          { sender: 'Lucas', isOwner: false, text: 'Recebi o cartão impresso e já entrei na conversa!', time: '09:02' }
+          {
+            id: 1,
+            sender: 'Administrador MS',
+            role: 'owner',
+            isSystemMessage: true,
+            type: 'text',
+            text: 'Olá! Seu passe QR impresso foi validado com sucesso. Agora você pode enviar textos e áudios!',
+            time: '09:00',
+            mine: false
+          }
         ]
       },
       {
-        id: 'suporte-ms',
-        title: 'Central MS',
-        subtitle: 'Conversa direta',
-        isGroup: false,
-        unread: 0,
+        id: 'suporte-direto',
+        name: 'Direto com o Criador',
+        avatar: 'CR',
+        subtitle: 'Canal direto do passe impresso',
+        isPrivateGroup: false,
+        pinnedText: '',
         messages: [
-          { sender: 'Central MS', isOwner: true, text: 'Se você sair da aba do site, avisaremos a cada nova mensagem.', time: '09:05' }
+          {
+            id: 101,
+            sender: 'Criador MS',
+            role: 'owner',
+            isSystemMessage: true,
+            type: 'text',
+            text: 'Qualquer mensagem ou áudio enviado aqui gera alerta imediato quando você estiver fora do site.',
+            time: '09:05',
+            mine: false
+          }
         ]
       }
     ];
 
+    function safeCreateIcons() {
+      if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
+        lucide.createIcons();
+      }
+    }
+
+    function drawRoundedRectPath(ctx, x, y, width, height, radius) {
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(x, y, width, height, radius);
+      } else {
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + width, y, x + width, y + height, radius);
+        ctx.arcTo(x + width, y + height, x, y + height, radius);
+        ctx.arcTo(x, y + height, x, y, radius);
+        ctx.arcTo(x, y, x + width, y, radius);
+        ctx.closePath();
+      }
+    }
+
     function showToast(message) {
-      const toast = document.getElementById('toast-box');
-      toast.textContent = message;
+      const toast = document.getElementById('toast');
+      const toastMsg = document.getElementById('toast-msg');
+      toastMsg.textContent = message;
       toast.classList.remove('hidden');
+      toast.classList.add('flex');
       clearTimeout(window.__toastTimer);
       window.__toastTimer = setTimeout(() => {
         toast.classList.add('hidden');
-      }, 3600);
+        toast.classList.remove('flex');
+      }, 3400);
     }
 
-    // Notificações quando o usuário não está no site (aba oculta ou janela sem foco)
-    async function requestNotificationPermission() {
-      if (!('Notification' in window)) return;
-      if (Notification.permission === 'default' && !notificationPermissionAsked) {
-        notificationPermissionAsked = true;
+    function getCurrentTime() {
+      const now = new Date();
+      return now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function formatDuration(totalSeconds) {
+      const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+      const secs = String(totalSeconds % 60).padStart(2, '0');
+      return `${mins}:${secs}`;
+    }
+
+    async function requestAwayNotifications() {
+      if (!('Notification' in window)) {
+        updateNotificationBadge('Navegador sem suporte a notificações');
+        return;
+      }
+      if (Notification.permission === 'granted') {
+        updateNotificationBadge('Notificações ativas fora do site');
+        return;
+      }
+      if (Notification.permission !== 'denied') {
         try {
-          await Notification.requestPermission();
-        } catch (_) {}
+          const result = await Notification.requestPermission();
+          if (result === 'granted') {
+            updateNotificationBadge('Notificações ativas fora do site');
+            showToast('Notificações ativadas! Você será avisado a cada mensagem fora do site.');
+          } else {
+            updateNotificationBadge('Permissão de notificação bloqueada');
+          }
+        } catch (err) {
+          console.warn(err);
+        }
+      } else {
+        updateNotificationBadge('Permissão bloqueada no navegador');
       }
     }
 
-    function isOutsideSite() {
+    function updateNotificationBadge(label) {
+      const dot = document.getElementById('notif-status-dot');
+      const text = document.getElementById('notif-status-text');
+      if (text) text.textContent = label;
+      if (dot && 'Notification' in window && Notification.permission === 'granted') {
+        dot.classList.remove('bg-amber-400');
+        dot.classList.add('bg-emerald-400');
+      }
+    }
+
+    function isUserOutsideSite() {
       return Boolean(document.hidden) || (typeof document.hasFocus === 'function' && !document.hasFocus());
     }
 
-    function notifyIncomingMessage(chat, sender, text) {
-      if (!isOutsideSite()) return;
+    function triggerAwayNotification(title, body, chatId) {
+      if (!isUserOutsideSite()) return;
       if ('Notification' in window && Notification.permission === 'granted') {
-        const n = new Notification(`${sender} • ${chat.title}`, {
-          body: String(text || 'Nova mensagem').slice(0, 140),
-          tag: `ms-${chat.id}-${Date.now()}`,
-          renotify: true
-        });
-        n.onclick = () => {
-          window.focus();
-          selectChat(chat.id);
-          n.close();
-        };
+        try {
+          const notif = new Notification(title, {
+            body,
+            tag: `ms-msg-${Date.now()}`,
+            renotify: true
+          });
+          notif.onclick = function () {
+            window.focus();
+            if (chatId) selectChat(chatId);
+            this.close();
+          };
+        } catch (e) {
+          console.warn('Erro ao enviar notificação:', e);
+        }
       }
     }
 
-    function unlockWithCode(rawCode) {
-      const code = String(rawCode || '').trim().toUpperCase();
-      if (!code) return;
-      currentPassCode = code;
-      document.getElementById('active-pass-label').textContent = `PASSE: ${currentPassCode}`;
+    function fillDefaultCode() {
+      document.getElementById('pass-code-input').value = currentPassCode;
+    }
+
+    function handleUnlockSubmit(event) {
+      event.preventDefault();
+      const input = document.getElementById('pass-code-input');
+      const typed = (input.value || '').trim().toUpperCase();
+      if (!typed) {
+        showToast('Digite o código do seu QR Code impresso.');
+        return;
+      }
+      unlockWithCode(typed);
+    }
+
+    function unlockWithCode(code) {
+      currentPassCode = code.trim().toUpperCase();
+      isUnlocked = true;
+      document.getElementById('session-badge').textContent = currentPassCode;
       document.getElementById('lock-screen').classList.add('hidden');
       document.getElementById('messenger-screen').classList.remove('hidden');
-      requestNotificationPermission();
-      renderAll();
-      showToast('Acesso liberado com o código do passe impresso.');
+      requestAwayNotifications();
+      renderChatList();
+      selectChat(activeChatId);
+      connectLiveRoomSync();
+      safeCreateIcons();
+      showToast(`Passe ${currentPassCode} validado! Pronto para conversar.`);
     }
 
-    function handleUnlockForm(event) {
-      event.preventDefault();
-      unlockWithCode(document.getElementById('pass-code-input').value);
+    function connectLiveRoomSync() {
+      const sync = window.__MS_LIVE_SYNC;
+      if (!sync || !sync.enabled) {
+        updateNotificationBadge('Pronto para conversar na sala ' + currentPassCode);
+        return;
+      }
+      updateNotificationBadge('Conectado em tempo real • Passe ' + currentPassCode);
+      sync.subscribeChat(currentPassCode, activeChatId, (remoteData) => {
+        const chat = chats.find(c => c.id === activeChatId);
+        if (!chat || !remoteData) return;
+
+        const prevCount = chat.messages.length;
+        const myUid = (sync.user && sync.user.uid) ? sync.user.uid : '';
+        const incomingMessages = Array.isArray(remoteData.messages) ? remoteData.messages : [];
+
+        chat.messages = incomingMessages.map(m => ({
+          ...m,
+          mine: myUid ? (m.senderUid === myUid) : Boolean(m.mine)
+        }));
+
+        if (typeof remoteData.pinnedText === 'string') {
+          chat.pinnedText = remoteData.pinnedText;
+        }
+        if (typeof remoteData.isGroupLocked === 'boolean') {
+          isGroupLocked = remoteData.isGroupLocked;
+          window.__MS_GROUP_LOCKED = isGroupLocked;
+        }
+
+        renderChatList();
+        renderMessages();
+
+        if (chat.messages.length > prevCount) {
+          const latest = chat.messages[chat.messages.length - 1];
+          if (latest && !latest.mine) {
+            const previewText = latest.type === 'audio'
+              ? `🎤 Mensagem de voz (${latest.duration || '00:02'})`
+              : (latest.type === 'sticker' ? `${latest.stickerEmoji || '🎨'} ${latest.stickerLabel || 'Figurinha'}` : latest.text);
+            triggerAwayNotification(`${latest.sender} • ${chat.name}`, previewText, chat.id);
+          }
+        }
+      });
     }
 
-    function fillDefaultCodeAndEnter() {
-      document.getElementById('pass-code-input').value = DEFAULT_CODE;
-      unlockWithCode(DEFAULT_CODE);
+    function syncActiveChatToRoom(chat) {
+      if (!chat) return;
+      window.__MS_GROUP_LOCKED = isGroupLocked;
+      if (window.__MS_LIVE_SYNC && window.__MS_LIVE_SYNC.enabled) {
+        window.__MS_LIVE_SYNC.publishChat(currentPassCode, chat).catch((err) => {
+          console.warn('Falha ao publicar mensagem:', err);
+        });
+      }
     }
 
-    function lockSite() {
+    function lockMessenger() {
+      cancelAudioRecording();
+      isUnlocked = false;
       document.getElementById('messenger-screen').classList.add('hidden');
       document.getElementById('lock-screen').classList.remove('hidden');
-      lucide.createIcons();
-    }
-
-    function renderAll() {
-      renderRoleBadge();
-      renderChatList();
-      renderActiveChat();
-      lucide.createIcons();
-    }
-
-    function renderRoleBadge() {
-      const pill = document.getElementById('role-pill');
-      if (currentRole === 'owner') {
-        pill.textContent = '👑 Dono do App';
-        pill.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40';
-      } else {
-        pill.textContent = '👤 Membro Comum';
-        pill.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700 text-slate-200';
-      }
     }
 
     function renderChatList() {
-      const listEl = document.getElementById('chat-list');
-      listEl.innerHTML = '';
+      const list = document.getElementById('chat-list');
+      list.innerHTML = '';
 
-      chats.forEach((chat) => {
+      chats.forEach(chat => {
         const lastMsg = chat.messages[chat.messages.length - 1];
         const isActive = chat.id === activeChatId;
+        const lastPreview = lastMsg
+          ? (
+              lastMsg.type === 'audio'
+                ? `🎤 Mensagem de voz (${lastMsg.duration || '00:03'})`
+                : (lastMsg.type === 'sticker' ? `${lastMsg.stickerEmoji || '🎨'} Figurinha: ${lastMsg.stickerLabel || 'Sticker'}` : lastMsg.text)
+            )
+          : 'Nenhuma mensagem ainda';
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.onclick = () => selectChat(chat.id);
-        btn.className = `w-full text-left p-3.5 flex items-center gap-3 transition cursor-pointer ${
-          isActive ? 'bg-[#2a3942]' : 'hover:bg-[#18242c]'
+        btn.className = `w-full px-4 py-3.5 flex items-center gap-3 text-left transition cursor-pointer ${
+          isActive ? 'bg-[#202c33]' : 'hover:bg-white/[0.04]'
         }`;
 
         btn.innerHTML = `
-          <div class="ms-badge w-11 h-11 rounded-full text-base shrink-0">
-            <span class="ms-letter-m">M</span><span class="ms-letter-s">S</span>
+          <div class="w-11 h-11 rounded-full ${
+            chat.isPrivateGroup ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+          } flex items-center justify-center font-extrabold text-sm shrink-0">
+            ${chat.avatar}
           </div>
-          <div class="min-w-0 flex-1">
+          <div class="flex-1 min-w-0">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-bold text-sm text-white truncate">${escapeHtml(chat.title)}</span>
+              <span class="font-bold text-sm text-white truncate">${chat.name}</span>
               <span class="text-[11px] text-slate-400 shrink-0">${lastMsg ? lastMsg.time : ''}</span>
             </div>
             <div class="text-xs text-slate-400 truncate mt-0.5">
-              ${lastMsg ? `${escapeHtml(lastMsg.sender)}: ${escapeHtml(lastMsg.text)}` : 'Sem mensagens'}
+              ${lastPreview}
             </div>
           </div>
         `;
-        listEl.appendChild(btn);
+        list.appendChild(btn);
       });
-    }
-
-    function renderActiveChat() {
-      const chat = chats.find((c) => c.id === activeChatId) || chats[0];
-      document.getElementById('active-chat-title').textContent = chat.title;
-      document.getElementById('active-chat-subtitle').textContent =
-        chat.isGroup && isGroupLocked ? '🔒 Trancado pelo Dono' : chat.subtitle;
-
-      const pinnedBanner = document.getElementById('pinned-banner');
-      if (chat.isGroup && pinnedMessage) {
-        pinnedBanner.classList.remove('hidden');
-        document.getElementById('pinned-banner-text').textContent = pinnedMessage;
-      } else {
-        pinnedBanner.classList.add('hidden');
-      }
-
-      const listEl = document.getElementById('messages-list');
-      listEl.innerHTML = '';
-
-      chat.messages.forEach((msg) => {
-        const isMe = msg.sender === 'Você' || (currentRole === 'owner' && msg.isOwner);
-        const wrapper = document.createElement('div');
-        wrapper.className = `flex ${isMe ? 'justify-end' : 'justify-start'}`;
-
-        wrapper.innerHTML = `
-          <div class="max-w-[82%] sm:max-w-[68%] rounded-2xl px-3.5 py-2 shadow ${
-            isMe
-              ? 'bg-[#005c4b] text-white rounded-tr-sm'
-              : 'bg-[#202c33] text-[#e9edef] rounded-tl-sm'
-          }">
-            ${!isMe ? `<div class="text-[11px] font-bold mb-0.5 ${msg.isOwner ? 'text-amber-300' : 'text-emerald-400'}">${msg.isOwner ? '👑 ' : ''}${escapeHtml(msg.sender)}</div>` : ''}
-            <div class="text-sm leading-relaxed break-words">${escapeHtml(msg.text)}</div>
-            <div class="text-[10px] text-white/60 text-right mt-1">${msg.time}</div>
-          </div>
-        `;
-        listEl.appendChild(wrapper);
-      });
-
-      const canSend = !(chat.isGroup && isGroupLocked && currentRole !== 'owner');
-      document.getElementById('message-form').classList.toggle('hidden', !canSend);
-      document.getElementById('locked-group-notice').classList.toggle('hidden', canSend);
-
-      const area = document.getElementById('messages-area');
-      area.scrollTop = area.scrollHeight;
     }
 
     function selectChat(chatId) {
       activeChatId = chatId;
-      document.getElementById('sidebar-panel').classList.add('hidden');
-      document.getElementById('sidebar-panel').classList.add('md:flex');
-      document.getElementById('chat-main-panel').classList.remove('hidden');
-      document.getElementById('chat-main-panel').classList.add('flex');
-      renderAll();
+      const chat = chats.find(c => c.id === chatId);
+      if (!chat) return;
+
+      if (window.innerWidth < 768) {
+        document.getElementById('sidebar-chats').classList.add('hidden');
+        document.getElementById('chat-pane').classList.remove('hidden');
+        document.getElementById('chat-pane').classList.add('flex');
+      }
+
+      document.getElementById('active-chat-avatar').textContent = chat.avatar;
+      document.getElementById('active-chat-title').textContent = chat.name;
+      document.getElementById('active-chat-subtitle').textContent =
+        chat.isPrivateGroup && isGroupLocked
+          ? '🔒 Somente o Dono pode enviar mensagens agora'
+          : chat.subtitle;
+
+      const pinnedBanner = document.getElementById('pinned-banner');
+      if (chat.pinnedText) {
+        document.getElementById('pinned-banner-text').textContent = chat.pinnedText;
+        pinnedBanner.classList.remove('hidden');
+      } else {
+        pinnedBanner.classList.add('hidden');
+      }
+
+      updateComposerLockState(chat);
+      renderChatList();
+      renderMessages();
+      connectLiveRoomSync();
+      safeCreateIcons();
     }
 
-    function showSidebarMobile() {
-      document.getElementById('sidebar-panel').classList.remove('hidden');
-      document.getElementById('chat-main-panel').classList.add('hidden');
-      document.getElementById('chat-main-panel').classList.remove('flex');
+    function backToChatListMobile() {
+      document.getElementById('chat-pane').classList.add('hidden');
+      document.getElementById('chat-pane').classList.remove('flex');
+      document.getElementById('sidebar-chats').classList.remove('hidden');
     }
 
-    function nowTime() {
-      return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    function updateComposerLockState(chat) {
+      const input = document.getElementById('message-input');
+      const sendBtn = document.getElementById('send-btn');
+      const recordBtn = document.getElementById('record-audio-btn');
+      const stickerBtn = document.getElementById('sticker-btn');
+      const blocked = chat.isPrivateGroup && isGroupLocked && currentRole !== 'owner';
+      input.disabled = blocked;
+      sendBtn.disabled = blocked;
+      recordBtn.disabled = blocked;
+      if (stickerBtn) stickerBtn.disabled = blocked;
+      if (blocked) toggleStickerPicker(false);
+      input.placeholder = blocked
+        ? 'Grupo trancado pelo Dono...'
+        : 'Escreva uma mensagem ou grave um áudio...';
+      sendBtn.classList.toggle('opacity-50', blocked);
+      recordBtn.classList.toggle('opacity-50', blocked);
+      if (stickerBtn) stickerBtn.classList.toggle('opacity-50', blocked);
     }
 
-    function handleSendMessage(event) {
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderMessages() {
+      const chat = chats.find(c => c.id === activeChatId);
+      const container = document.getElementById('messages-container');
+      container.innerHTML = '';
+
+      chat.messages.forEach(msg => {
+        const wrapper = document.createElement('div');
+        wrapper.className = `flex ${msg.mine ? 'justify-end' : 'justify-start'}`;
+
+        const badge =
+          msg.role === 'owner'
+            ? '<span class="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">👑 Dono</span>'
+            : '';
+
+        let bodyContent = '';
+        if (msg.type === 'audio') {
+          bodyContent = `
+            <div class="mt-1 space-y-1.5 min-w-[220px] sm:min-w-[260px]">
+              <div class="flex items-center gap-2 text-xs font-semibold ${msg.mine ? 'text-emerald-200' : 'text-emerald-400'}">
+                <span>🎤 Mensagem de voz</span>
+                <span class="font-mono-code text-[11px] opacity-80">(${escapeHtml(msg.duration || '00:03')})</span>
+              </div>
+              ${
+                msg.audioUrl
+                  ? `<audio controls preload="metadata" src="${msg.audioUrl}" class="w-full h-9 rounded-lg"></audio>`
+                  : `<div class="rounded-xl bg-black/25 px-3 py-2 text-xs text-slate-300">Áudio gravado (${escapeHtml(msg.duration || '00:03')})</div>`
+              }
+            </div>
+          `;
+        } else if (msg.type === 'sticker') {
+          const stickerBoxClass = msg.stickerBg || 'bg-white/10 border-white/15';
+          const stickerVisual = msg.stickerImage
+            ? `<img src="${msg.stickerImage}" alt="${escapeHtml(msg.stickerLabel || 'Figurinha')}" class="w-full h-full object-cover rounded-xl" />`
+            : `<span class="text-4xl font-black text-white select-none">${escapeHtml(msg.stickerEmoji || '👑')}</span>`;
+          bodyContent = `
+            <div class="py-1 px-1 flex flex-col items-center justify-center min-w-[110px]">
+              <div class="w-24 h-24 rounded-2xl ${escapeHtml(stickerBoxClass)} border flex items-center justify-center p-1 shadow-inner overflow-hidden">
+                ${stickerVisual}
+              </div>
+              <span class="mt-1.5 text-[11px] font-semibold ${msg.mine ? 'text-emerald-100' : 'text-slate-300'}">
+                ${escapeHtml(msg.stickerLabel || 'Figurinha')}
+              </span>
+            </div>
+          `;
+        } else {
+          bodyContent = `<p class="text-sm text-white leading-relaxed break-words">${escapeHtml(msg.text)}</p>`;
+        }
+
+        const bubbleClass =
+          msg.type === 'sticker'
+            ? 'bg-transparent shadow-none px-1 py-1 mc-sticker-frame'
+            : (msg.mine
+                ? 'mc-bubble-mine text-white'
+                : (msg.isSystemMessage ? 'mc-bubble-site text-white' : 'mc-bubble-other text-slate-100'));
+
+        wrapper.innerHTML = `
+          <div class="max-w-[82%] sm:max-w-md rounded-2xl px-4 py-2.5 ${bubbleClass}">
+            ${
+              msg.type === 'sticker'
+                ? ''
+                : `<div class="flex items-center text-[11px] font-bold ${msg.mine ? 'text-emerald-200' : 'text-sky-300'} mb-0.5">
+                    <span>${escapeHtml(msg.sender)}</span>
+                    ${badge}
+                  </div>`
+            }
+            ${bodyContent}
+            <div class="text-[10px] ${msg.mine ? 'text-emerald-100/80' : 'text-slate-400'} text-right mt-1">
+              ${escapeHtml(msg.time)}
+            </div>
+          </div>
+        `;
+        container.appendChild(wrapper);
+      });
+
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function sendUserMessage(event) {
       event.preventDefault();
+      const chat = chats.find(c => c.id === activeChatId);
+      if (!chat) return;
+
+      if (chat.isPrivateGroup && isGroupLocked && currentRole !== 'owner') {
+        showToast('Apenas o Dono pode enviar mensagens agora.');
+        return;
+      }
+
       const input = document.getElementById('message-input');
       const text = input.value.trim();
       if (!text) return;
 
-      const chat = chats.find((c) => c.id === activeChatId) || chats[0];
-      const senderLabel = currentRole === 'owner' ? 'Dono MS' : 'Você';
+      const senderName = currentRole === 'owner' ? 'Você (Dono)' : 'Você (Convidado)';
+      const senderUid = (window.__MS_LIVE_SYNC && window.__MS_LIVE_SYNC.user && window.__MS_LIVE_SYNC.user.uid) || 'local-user';
       chat.messages.push({
-        sender: senderLabel,
-        isOwner: currentRole === 'owner',
+        id: Date.now(),
+        sender: senderName,
+        senderUid,
+        role: currentRole,
+        type: 'text',
         text,
-        time: nowTime()
+        time: getCurrentTime(),
+        mine: true
       });
 
       input.value = '';
-      renderAll();
+      toggleStickerPicker(false);
+      renderChatList();
+      renderMessages();
+      syncActiveChatToRoom(chat);
     }
 
-    function simulateIncomingTestMessage() {
-      const chat = chats.find((c) => c.id === activeChatId) || chats[0];
-      const sampleText = 'Nova mensagem recebida no MS Messenger!';
-      const senderName = chat.isGroup ? 'Dono MS' : 'Central MS';
-      chat.messages.push({
-        sender: senderName,
-        isOwner: true,
-        text: sampleText,
-        time: nowTime()
+    let selectedCustomStickerBg = 'bg-emerald-500/20 border-emerald-400/40';
+    let customStickerMode = 'emoji';
+    let customGalleryImageDataUrl = '';
+    let customDrawImageDataUrl = '';
+    let currentDrawColor = '#0f172a';
+    let isDrawingSticker = false;
+    let drawCanvasInitialized = false;
+
+    function renderStickerPicker() {
+      const grid = document.getElementById('sticker-grid');
+      if (!grid) return;
+      grid.innerHTML = '';
+
+      STICKERS.forEach(sticker => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.title = sticker.label;
+        btn.onclick = () => sendStickerMessage(sticker);
+        btn.className = 'flex flex-col items-center justify-center rounded-xl bg-white/[0.04] hover:bg-white/15 active:scale-95 p-2 transition cursor-pointer';
+        const badgeStyle = sticker.bg ? `rounded-xl px-1.5 py-1 border ${sticker.bg}` : '';
+        const visualHtml = sticker.image
+          ? `<img src="${sticker.image}" alt="${escapeHtml(sticker.label)}" class="w-10 h-10 object-cover rounded-lg border ${escapeHtml(sticker.bg || 'border-white/15')}" />`
+          : `<span class="text-2xl leading-none select-none ${badgeStyle}">${escapeHtml(sticker.emoji)}</span>`;
+        btn.innerHTML = `
+          ${visualHtml}
+          <span class="text-[10px] text-slate-300 mt-1 truncate w-full text-center">${escapeHtml(sticker.label)}</span>
+        `;
+        grid.appendChild(btn);
       });
-      renderAll();
-      notifyIncomingMessage(chat, senderName, sampleText);
-      showToast('Mensagem recebida. Se você mudar de aba agora, verá notificação ao chegar outra.');
     }
 
-    // Modal de impressão do passe QR
-    function openPassModal() {
-      document.getElementById('modal-pass-code').textContent = currentPassCode;
+    function setCustomStickerMode(mode) {
+      customStickerMode = mode;
+      const emojiBox = document.getElementById('sticker-input-emoji-box');
+      const galleryBox = document.getElementById('sticker-input-gallery-box');
+      const drawBox = document.getElementById('sticker-input-draw-box');
+
+      const emojiBtn = document.getElementById('sticker-mode-emoji-btn');
+      const galleryBtn = document.getElementById('sticker-mode-gallery-btn');
+      const drawBtn = document.getElementById('sticker-mode-draw-btn');
+
+      emojiBox.classList.toggle('hidden', mode !== 'emoji');
+      galleryBox.classList.toggle('hidden', mode !== 'gallery');
+      drawBox.classList.toggle('hidden', mode !== 'draw');
+
+      const activeClass = 'px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/20 text-emerald-300 cursor-pointer';
+      const inactiveClass = 'px-2 py-1 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer';
+
+      emojiBtn.className = mode === 'emoji' ? activeClass : inactiveClass;
+      galleryBtn.className = mode === 'gallery' ? activeClass : inactiveClass;
+      drawBtn.className = mode === 'draw' ? activeClass : inactiveClass;
+
+      if (mode === 'draw') {
+        initStickerDrawCanvas();
+      }
+      updateCustomStickerPreview();
+    }
+
+    function initStickerDrawCanvas() {
+      const canvas = document.getElementById('sticker-draw-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!drawCanvasInitialized) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const getPoint = (e) => {
+          const rect = canvas.getBoundingClientRect();
+          const clientX = e.touches && e.touches[0] ? e.touches[0].clientX : e.clientX;
+          const clientY = e.touches && e.touches[0] ? e.touches[0].clientY : e.clientY;
+          return {
+            x: ((clientX - rect.left) / rect.width) * canvas.width,
+            y: ((clientY - rect.top) / rect.height) * canvas.height
+          };
+        };
+
+        const startDraw = (e) => {
+          e.preventDefault();
+          isDrawingSticker = true;
+          const pt = getPoint(e);
+          ctx.beginPath();
+          ctx.moveTo(pt.x, pt.y);
+          ctx.strokeStyle = currentDrawColor;
+          ctx.lineWidth = 5;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+        };
+
+        const moveDraw = (e) => {
+          if (!isDrawingSticker) return;
+          e.preventDefault();
+          const pt = getPoint(e);
+          ctx.lineTo(pt.x, pt.y);
+          ctx.stroke();
+          customDrawImageDataUrl = canvas.toDataURL('image/png');
+          updateCustomStickerPreview();
+        };
+
+        const endDraw = () => {
+          if (!isDrawingSticker) return;
+          isDrawingSticker = false;
+          ctx.closePath();
+          customDrawImageDataUrl = canvas.toDataURL('image/png');
+          updateCustomStickerPreview();
+        };
+
+        canvas.addEventListener('mousedown', startDraw);
+        canvas.addEventListener('mousemove', moveDraw);
+        window.addEventListener('mouseup', endDraw);
+        canvas.addEventListener('touchstart', startDraw, { passive: false });
+        canvas.addEventListener('touchmove', moveDraw, { passive: false });
+        window.addEventListener('touchend', endDraw);
+
+        drawCanvasInitialized = true;
+      }
+    }
+
+    function setDrawColor(color) {
+      currentDrawColor = color;
+    }
+
+    function clearStickerDrawCanvas() {
+      const canvas = document.getElementById('sticker-draw-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      customDrawImageDataUrl = '';
+      updateCustomStickerPreview();
+    }
+
+    function handleGalleryStickerSelect(event) {
+      const file = event && event.target && event.target.files ? event.target.files[0] : null;
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        customGalleryImageDataUrl = e.target && e.target.result ? String(e.target.result) : '';
+        updateCustomStickerPreview();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function toggleCreateStickerForm(forceState) {
+      const form = document.getElementById('create-sticker-form');
+      if (!form) return;
+      const shouldOpen = typeof forceState === 'boolean' ? forceState : form.classList.contains('hidden');
+      if (shouldOpen) {
+        form.classList.remove('hidden');
+        setCustomStickerMode(customStickerMode);
+        updateCustomStickerPreview();
+      } else {
+        form.classList.add('hidden');
+      }
+    }
+
+    function selectCustomStickerColor(btnEl) {
+      if (!btnEl) return;
+      selectedCustomStickerBg = btnEl.getAttribute('data-bg') || 'bg-emerald-500/20 border-emerald-400/40';
+      document.querySelectorAll('#custom-sticker-colors button').forEach(b => {
+        b.classList.remove('border-2', 'border-white');
+        b.classList.add('border', 'border-white/20');
+      });
+      btnEl.classList.remove('border', 'border-white/20');
+      btnEl.classList.add('border-2', 'border-white');
+      updateCustomStickerPreview();
+    }
+
+    function updateCustomStickerPreview() {
+      const previewEl = document.getElementById('custom-sticker-preview');
+      const previewLabelEl = document.getElementById('custom-sticker-preview-label');
+
+      let labelVal = 'Minha Figurinha';
+      if (customStickerMode === 'gallery') {
+        const gInput = document.getElementById('custom-sticker-gallery-label');
+        labelVal = (gInput && gInput.value.trim()) ? gInput.value.trim() : 'Figurinha Foto';
+      } else if (customStickerMode === 'draw') {
+        const dInput = document.getElementById('custom-sticker-draw-label');
+        labelVal = (dInput && dInput.value.trim()) ? dInput.value.trim() : 'Meu Desenho';
+      } else {
+        const eLabelInput = document.getElementById('custom-sticker-label');
+        labelVal = (eLabelInput && eLabelInput.value.trim()) ? eLabelInput.value.trim() : 'Minha Figurinha';
+      }
+
+      if (previewEl) {
+        previewEl.className = `w-16 h-16 rounded-2xl ${selectedCustomStickerBg} border flex items-center justify-center p-1 text-3xl font-black text-white shadow-inner select-none overflow-hidden`;
+        if (customStickerMode === 'gallery' && customGalleryImageDataUrl) {
+          previewEl.innerHTML = `<img src="${customGalleryImageDataUrl}" alt="Prévia" class="w-full h-full object-cover rounded-xl" />`;
+        } else if (customStickerMode === 'draw' && customDrawImageDataUrl) {
+          previewEl.innerHTML = `<img src="${customDrawImageDataUrl}" alt="Desenho" class="w-full h-full object-cover rounded-xl bg-white" />`;
+        } else {
+          const emojiInput = document.getElementById('custom-sticker-emoji');
+          const emojiVal = (emojiInput && emojiInput.value.trim()) ? emojiInput.value.trim() : '😎';
+          previewEl.textContent = emojiVal;
+        }
+      }
+      if (previewLabelEl) {
+        previewLabelEl.textContent = labelVal;
+      }
+    }
+
+    function createCustomSticker(event) {
+      event.preventDefault();
+
+      let label = 'Figurinha VIP';
+      let emoji = '😎';
+      let image = '';
+
+      if (customStickerMode === 'gallery') {
+        if (!customGalleryImageDataUrl) {
+          showToast('Escolha uma imagem da galeria primeiro.');
+          return;
+        }
+        const gInput = document.getElementById('custom-sticker-gallery-label');
+        label = (gInput && gInput.value.trim()) ? gInput.value.trim() : 'Figurinha Foto';
+        emoji = '🖼️';
+        image = customGalleryImageDataUrl;
+      } else if (customStickerMode === 'draw') {
+        const canvas = document.getElementById('sticker-draw-canvas');
+        image = customDrawImageDataUrl || (canvas ? canvas.toDataURL('image/png') : '');
+        const dInput = document.getElementById('custom-sticker-draw-label');
+        label = (dInput && dInput.value.trim()) ? dInput.value.trim() : 'Meu Desenho';
+        emoji = '✏️';
+      } else {
+        const emojiInput = document.getElementById('custom-sticker-emoji');
+        const labelInput = document.getElementById('custom-sticker-label');
+        emoji = (emojiInput && emojiInput.value.trim()) ? emojiInput.value.trim() : '😎';
+        label = (labelInput && labelInput.value.trim()) ? labelInput.value.trim() : 'Figurinha VIP';
+      }
+
+      const newSticker = {
+        id: `custom-${Date.now()}`,
+        emoji,
+        label,
+        image,
+        bg: selectedCustomStickerBg
+      };
+
+      STICKERS.unshift(newSticker);
+      renderStickerPicker();
+      toggleCreateStickerForm(false);
+      sendStickerMessage(newSticker);
+    }
+
+    function toggleStickerPicker(forceState) {
+      const picker = document.getElementById('sticker-picker');
+      if (!picker) return;
+      const chat = chats.find(c => c.id === activeChatId);
+      const blocked = chat && chat.isPrivateGroup && isGroupLocked && currentRole !== 'owner';
+      if (blocked) {
+        picker.classList.add('hidden');
+        return;
+      }
+
+      const shouldOpen = typeof forceState === 'boolean' ? forceState : picker.classList.contains('hidden');
+      if (shouldOpen) {
+        renderStickerPicker();
+        picker.classList.remove('hidden');
+        safeCreateIcons();
+      } else {
+        picker.classList.add('hidden');
+        toggleCreateStickerForm(false);
+      }
+    }
+
+    function sendStickerMessage(sticker) {
+      const chat = chats.find(c => c.id === activeChatId);
+      if (!chat || !sticker) return;
+
+      if (chat.isPrivateGroup && isGroupLocked && currentRole !== 'owner') {
+        showToast('Apenas o Dono pode enviar figurinhas agora.');
+        return;
+      }
+
+      const senderName = currentRole === 'owner' ? 'Você (Dono)' : 'Você (Convidado)';
+      const senderUid = (window.__MS_LIVE_SYNC && window.__MS_LIVE_SYNC.user && window.__MS_LIVE_SYNC.user.uid) || 'local-user';
+      chat.messages.push({
+        id: Date.now(),
+        sender: senderName,
+        senderUid,
+        role: currentRole,
+        type: 'sticker',
+        stickerEmoji: sticker.emoji,
+        stickerLabel: sticker.label,
+        stickerImage: sticker.image || '',
+        stickerBg: sticker.bg || '',
+        time: getCurrentTime(),
+        mine: true
+      });
+
+      toggleStickerPicker(false);
+      renderChatList();
+      renderMessages();
+      syncActiveChatToRoom(chat);
+      showToast(`Figurinha "${sticker.label}" enviada!`);
+    }
+
+    async function startAudioRecording() {
+      toggleStickerPicker(false);
+      const chat = chats.find(c => c.id === activeChatId);
+      if (!chat) return;
+
+      if (chat.isPrivateGroup && isGroupLocked && currentRole !== 'owner') {
+        showToast('Apenas o Dono pode enviar áudios agora.');
+        return;
+      }
+
+      recordingSeconds = 0;
+      recordedChunks = [];
+      document.getElementById('recording-timer').textContent = '00:00';
+      document.getElementById('message-form').classList.add('hidden');
+      const recBar = document.getElementById('recording-bar');
+      recBar.classList.remove('hidden');
+      recBar.classList.add('flex');
+      safeCreateIcons();
+
+      recordingTimerInterval = setInterval(() => {
+        recordingSeconds += 1;
+        document.getElementById('recording-timer').textContent = formatDuration(recordingSeconds);
+      }, 1000);
+
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== 'undefined') {
+        try {
+          recordingStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          mediaRecorder = new MediaRecorder(recordingStream);
+          mediaRecorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) {
+              recordedChunks.push(event.data);
+            }
+          };
+          mediaRecorder.start();
+        } catch (err) {
+          console.warn('Microfone não autorizado ou indisponível, usando modo simulado:', err);
+          mediaRecorder = null;
+        }
+      }
+    }
+
+    function stopRecordingResources() {
+      clearInterval(recordingTimerInterval);
+      recordingTimerInterval = null;
+      if (recordingStream) {
+        recordingStream.getTracks().forEach(track => track.stop());
+        recordingStream = null;
+      }
+      const recBar = document.getElementById('recording-bar');
+      recBar.classList.add('hidden');
+      recBar.classList.remove('flex');
+      document.getElementById('message-form').classList.remove('hidden');
+    }
+
+    function cancelAudioRecording() {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        try {
+          mediaRecorder.onstop = null;
+          mediaRecorder.stop();
+        } catch (e) {}
+      }
+      mediaRecorder = null;
+      recordedChunks = [];
+      stopRecordingResources();
+    }
+
+    function finishAndSendAudio() {
+      const durationFormatted = formatDuration(Math.max(1, recordingSeconds));
+
+      const appendAudioMessage = (audioUrl) => {
+        const chat = chats.find(c => c.id === activeChatId);
+        if (!chat) return;
+        const senderName = currentRole === 'owner' ? 'Você (Dono)' : 'Você (Convidado)';
+        const senderUid = (window.__MS_LIVE_SYNC && window.__MS_LIVE_SYNC.user && window.__MS_LIVE_SYNC.user.uid) || 'local-user';
+
+        chat.messages.push({
+          id: Date.now(),
+          sender: senderName,
+          senderUid,
+          role: currentRole,
+          type: 'audio',
+          audioUrl: audioUrl || null,
+          duration: durationFormatted,
+          time: getCurrentTime(),
+          mine: true
+        });
+
+        renderChatList();
+        renderMessages();
+        syncActiveChatToRoom(chat);
+        showToast('Áudio enviado na conversa!');
+      };
+
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        const currentRecorder = mediaRecorder;
+        currentRecorder.onstop = () => {
+          const blob = new Blob(recordedChunks, { type: currentRecorder.mimeType || 'audio/webm' });
+          const url = blob.size > 0 ? URL.createObjectURL(blob) : null;
+          recordedChunks = [];
+          appendAudioMessage(url);
+        };
+        try {
+          currentRecorder.stop();
+        } catch (e) {
+          appendAudioMessage(null);
+        }
+      } else {
+        appendAudioMessage(null);
+      }
+
+      mediaRecorder = null;
+      stopRecordingResources();
+    }
+
+    function simulateIncomingMessage() {
+      const chat = chats.find(c => c.id === activeChatId);
+      if (!chat) return;
+
+      const sampleTexts = [
+        'Recebi o passe QR impresso! Já estou conectado no grupo.',
+        'Aviso importante: todos os participantes com passe ativo receberão alerta a cada nova mensagem.',
+        'Tudo certo por aqui! Pode mandar as novidades no MS Messenger.'
+      ];
+      const text = sampleTexts[Math.floor(Math.random() * sampleTexts.length)];
+      const sender = chat.isPrivateGroup ? 'Administrador MS' : 'Criador MS';
+
+      chat.messages.push({
+        id: Date.now(),
+        sender,
+        role: 'owner',
+        type: 'text',
+        text,
+        time: getCurrentTime(),
+        mine: false
+      });
+
+      renderChatList();
+      renderMessages();
+
+      triggerAwayNotification(`${sender} • ${chat.name}`, text, chat.id);
+      if (!isUserOutsideSite()) {
+        showToast('Nova mensagem recebida (minimize a aba e teste para ver a notificação fora do site).');
+      }
+    }
+
+    function renderQRCodePreview(code) {
       const box = document.getElementById('qrcode-preview-box');
+      if (!box) return;
       box.innerHTML = '';
+      const baseUrl = window.location.href.startsWith('http')
+        ? window.location.href.split('?')[0]
+        : PUBLISHED_SITE_URL;
+      const qrPayload = `${baseUrl}?code=${encodeURIComponent(code)}`;
+
       if (typeof QRCode !== 'undefined') {
         new QRCode(box, {
-          text: `MS-PASS:${currentPassCode}`,
-          width: 176,
-          height: 176,
+          text: qrPayload,
+          width: 170,
+          height: 170,
           colorDark: '#0f172a',
           colorLight: '#ffffff',
           correctLevel: QRCode.CorrectLevel.M
         });
       }
+    }
+
+    function openPrintPassModal() {
+      document.getElementById('modal-pass-code').textContent = currentPassCode;
+      renderQRCodePreview(currentPassCode);
       const modal = document.getElementById('print-pass-modal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
-      lucide.createIcons();
+      safeCreateIcons();
+    }
+
+    function downloadPrintablePassPNG() {
+      const qrCanvas = document.querySelector('#qrcode-preview-box canvas');
+      const qrImg = document.querySelector('#qrcode-preview-box img');
+      const source = qrCanvas || qrImg;
+      if (!source) {
+        showToast('Aguarde o QR Code carregar para baixar.');
+        return;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 600;
+      canvas.height = 820;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 600, 820);
+
+      ctx.save();
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([10, 8]);
+      ctx.strokeRect(24, 24, 552, 772);
+      ctx.restore();
+
+      ctx.fillStyle = '#cbd5e1';
+      drawRoundedRectPath(ctx, 244, 64, 112, 112, 24);
+      ctx.fill();
+
+      ctx.font = '900 62px Inter, Arial, sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#dc2626';
+      ctx.fillText('M', 298, 124);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ea580c';
+      ctx.fillText('S', 300, 124);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '800 28px Inter, Arial, sans-serif';
+      ctx.fillText('MS MESSENGER', 300, 218);
+
+      ctx.fillStyle = '#475569';
+      ctx.font = '600 15px Inter, Arial, sans-serif';
+      ctx.fillText('PASSE DE ACESSO IMPRESSO', 300, 248);
+
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4;
+      drawRoundedRectPath(ctx, 140, 280, 320, 320, 20);
+      ctx.stroke();
+
+      ctx.drawImage(source, 160, 300, 280, 280);
+
+      ctx.fillStyle = '#f1f5f9';
+      drawRoundedRectPath(ctx, 110, 632, 380, 56, 14);
+      ctx.fill();
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '700 24px monospace';
+      ctx.fillText(currentPassCode, 300, 661);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 14px Inter, Arial, sans-serif';
+      ctx.fillText('Aponte a câmera ou digite o código no site', 300, 725);
+
+      const link = document.createElement('a');
+      link.download = `Passe-QR-MS-${currentPassCode}.png`;
+      link.href = canvas.toDataURL('image/png');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast('Imagem PNG do QR Code pronta para impressão baixada!');
     }
 
     function closePassModal() {
@@ -853,20 +1870,24 @@
     }
 
     function generateNewPassCode() {
-      const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-      currentPassCode = `MS-${rand}-2026`;
+      const randomNum = Math.floor(1000 + Math.random() * 9000);
+      currentPassCode = `MS-VIP-${randomNum}`;
+      document.getElementById('modal-pass-code').textContent = currentPassCode;
       document.getElementById('pass-code-input').value = currentPassCode;
-      document.getElementById('active-pass-label').textContent = `PASSE: ${currentPassCode}`;
-      openPassModal();
+      document.getElementById('active-code-hint').textContent = currentPassCode;
+      const badge = document.getElementById('session-badge');
+      if (badge) badge.textContent = currentPassCode;
+      renderQRCodePreview(currentPassCode);
+      showToast(`Novo passe gerado: ${currentPassCode}`);
     }
 
-    // Painel do Dono
     function openOwnerModal() {
       const modal = document.getElementById('owner-modal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
-      syncOwnerModalViews();
-      lucide.createIcons();
+      document.getElementById('owner-auth-box').classList.toggle('hidden', isOwnerAuthenticated);
+      document.getElementById('owner-controls-box').classList.toggle('hidden', !isOwnerAuthenticated);
+      safeCreateIcons();
     }
 
     function closeOwnerModal() {
@@ -876,74 +1897,261 @@
     }
 
     function authenticateOwner() {
-      const key = document.getElementById('owner-key-input').value.trim();
-      if (key === OWNER_MASTER_KEY) {
+      const key = (document.getElementById('owner-key-input').value || '').trim().toUpperCase();
+      if (key === 'MS2026') {
         isOwnerAuthenticated = true;
-        currentRole = 'owner';
-        syncOwnerModalViews();
-        renderAll();
-        showToast('Acesso do Dono liberado!');
+        openOwnerModal();
+        showToast('Painel do Dono desbloqueado!');
       } else {
-        showToast('Chave mestra incorreta. Use MS2026 para testar.');
+        showToast('Chave incorreta. Use MS2026.');
       }
     }
 
-    function syncOwnerModalViews() {
-      document.getElementById('owner-auth-box').classList.toggle('hidden', isOwnerAuthenticated);
-      document.getElementById('owner-controls-box').classList.toggle('hidden', !isOwnerAuthenticated);
-      const lockBtn = document.getElementById('lock-group-btn');
-      if (lockBtn) {
-        lockBtn.textContent = isGroupLocked ? 'Destrancar' : 'Trancar';
-      }
-    }
-
-    function toggleRoleView() {
+    function toggleRole() {
       currentRole = currentRole === 'owner' ? 'member' : 'owner';
-      renderAll();
-      showToast(currentRole === 'owner' ? 'Visualizando como Dono.' : 'Visualizando como Membro Comum.');
+      document.getElementById('role-label').textContent =
+        currentRole === 'owner' ? 'Você está enviando como Dono' : 'Você está enviando como Convidado';
+      selectChat(activeChatId);
+      showToast(`Papel alterado para ${currentRole === 'owner' ? 'Dono' : 'Convidado'}.`);
     }
 
     function toggleGroupLock() {
       isGroupLocked = !isGroupLocked;
-      syncOwnerModalViews();
-      renderAll();
-      showToast(isGroupLocked ? 'Grupo trancado para membros.' : 'Grupo destrancado.');
+      window.__MS_GROUP_LOCKED = isGroupLocked;
+      document.getElementById('lock-group-label').textContent = isGroupLocked
+        ? 'Trancado (somente Dono fala)'
+        : 'Destrancado (todos falam)';
+      selectChat(activeChatId);
+      const chat = chats.find(c => c.id === activeChatId);
+      syncActiveChatToRoom(chat);
+      showToast(isGroupLocked ? 'Grupo trancado pelo Dono.' : 'Grupo destrancado.');
     }
 
-    function sendOwnerMessage(pinIt) {
-      const input = document.getElementById('owner-broadcast-input');
-      const text = input.value.trim();
-      if (!text) return;
-
-      const group = chats.find((c) => c.id === 'grupo-ms');
-      group.messages.push({
-        sender: 'Dono MS',
-        isOwner: true,
-        text,
-        time: nowTime()
-      });
-      if (pinIt) {
-        pinnedMessage = text;
-      }
-      input.value = '';
-      activeChatId = 'grupo-ms';
-      renderAll();
-      notifyIncomingMessage(group, 'Dono MS', text);
-      closeOwnerModal();
-    }
-
-    function escapeHtml(str) {
-      return String(str)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#039;');
+    function updatePinnedMessage() {
+      const group = chats.find(c => c.id === 'grupo-particular');
+      const val = document.getElementById('pin-message-input').value.trim();
+      group.pinnedText = val;
+      selectChat(activeChatId);
+      syncActiveChatToRoom(group);
+      showToast(val ? 'Mensagem fixada no topo do grupo!' : 'Mensagem fixada removida.');
     }
 
     document.addEventListener('DOMContentLoaded', () => {
-      lucide.createIcons();
+      applyExactGrassBlockWallpaper();
+      applyDiamondOreBlockWallpaper();
+      applySiteMessagePixelWallpaper();
+      safeCreateIcons();
+      const params = new URLSearchParams(window.location.search);
+      const urlCode = params.get('code') || params.get('token');
+      if (urlCode && urlCode.trim()) {
+        document.getElementById('pass-code-input').value = urlCode.trim().toUpperCase();
+        unlockWithCode(urlCode);
+      }
     });
+
+    function applyExactGrassBlockWallpaper() {
+      const cols = 16;
+      const rows = 13;
+      const tileSize = 18;
+      const canvas = document.createElement('canvas');
+      canvas.width = cols * tileSize;
+      canvas.height = rows * tileSize;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const palette = {
+        g1: '#008c16',
+        g2: '#00a319',
+        g3: '#007311',
+        g4: '#12b522',
+        d1: '#6e4624',
+        d2: '#82542d',
+        d3: '#59371b',
+        d4: '#966337',
+        d5: '#472b14',
+        s1: '#7e8389',
+        s2: '#6b7076'
+      };
+
+      const grid = [
+        ['g2','g3','g1','g4','g2','g1','g3','g2','g1','g4','g3','g2','g1','g3','g2','g4'],
+        ['g1','g2','g3','g2','g1','g4','g2','g3','g2','g1','g2','g4','g3','g1','g2','g3'],
+        ['g3','g1','g2','g3','g2','g1','g3','g2','g4','g2','g1','g2','g4','g2','g3','g1'],
+        ['d1','g2','d2','g1','d1','g3','d3','g2','d1','g3','d2','g1','d1','g2','d3','g2'],
+        ['d2','d1','d3','d2','d4','d1','d2','d3','d1','d4','d2','d1','d3','d2','d1','d4'],
+        ['d3','d2','d1','d4','d2','d3','d1','d2','s1','d1','d3','d2','d4','d1','d2','d3'],
+        ['d1','s1','d2','d1','d3','d2','d4','d1','d2','d3','d1','d2','d1','d3','d2','d1'],
+        ['d2','d3','d1','d2','d4','d1','d2','d3','d2','d1','d4','d2','d3','d1','d4','d2'],
+        ['d4','d2','d3','d1','d2','d3','d1','d4','d3','d2','d1','d3','d2','d1','d2','d3'],
+        ['d1','d3','d2','d4','d1','d2','s2','d1','d2','d4','d3','d1','d2','d4','d1','s1'],
+        ['d2','d1','d3','d2','d1','d4','d2','d3','d1','d2','d1','d3','d4','d2','d1','d2'],
+        ['d3','d2','d1','d2','d4','d1','d2','d1','d3','d2','d4','d1','d2','d3','d2','d1'],
+        ['d1','d4','d2','d3','d1','d2','d3','d4','d1','d3','d2','d1','d3','d1','d4','d2']
+      ];
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const key = grid[r][c];
+          ctx.fillStyle = palette[key] || palette.d1;
+          ctx.fillRect(c * tileSize, r * tileSize, tileSize, tileSize);
+        }
+      }
+
+      const dataUrl = canvas.toDataURL('image/png');
+      document.documentElement.style.setProperty('--mc-grass-bg', `url("${dataUrl}")`);
+    }
+
+    function applyDiamondOreBlockWallpaper() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 240;
+      canvas.height = 140;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const s = 10;
+
+      function drawTopCell(u, v, color) {
+        const cx = 120 + (u - v) * s * 0.95;
+        const cy = 28 + (u + v) * s * 0.48;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - s * 0.48);
+        ctx.lineTo(cx + s * 0.95, cy);
+        ctx.lineTo(cx, cy + s * 0.48);
+        ctx.lineTo(cx - s * 0.95, cy);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function drawLeftCell(u, row, color) {
+        const x = 120 - (6 - u) * s * 0.95;
+        const y = 28 + (6 - u) * s * 0.48 + row * s;
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, s + 0.5, s + 0.5);
+      }
+
+      function drawRightCell(v, row, color) {
+        const x = 120 + v * s * 0.95;
+        const y = 28 + v * s * 0.48 + row * s;
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, s + 0.5, s + 0.5);
+      }
+
+      ctx.fillStyle = '#575a5e';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const topStone = ['#6f7378', '#65696e', '#777b80', '#5e6267'];
+      const leftStone = ['#63676c', '#595d62', '#6b6f74', '#52565b'];
+      const rightStone = ['#4e5257', '#45484d', '#55595e', '#3e4146'];
+
+      for (let u = 0; u < 6; u++) {
+        for (let v = 0; v < 6; v++) {
+          drawTopCell(u, v, topStone[(u * 3 + v * 5) % topStone.length]);
+        }
+      }
+
+      const topDiamonds = [
+        [1, 0, '#22d3ee'], [2, 0, '#06b6d4'], [2, 1, '#67e8f9'],
+        [4, 1, '#0891b2'], [4, 2, '#22d3ee'], [5, 2, '#67e8f9'],
+        [1, 3, '#06b6d4'], [2, 3, '#22d3ee'], [2, 4, '#0891b2'],
+        [4, 4, '#22d3ee'], [5, 4, '#06b6d4']
+      ];
+      topDiamonds.forEach(([u, v, col]) => drawTopCell(u, v, col));
+
+      for (let u = 0; u < 6; u++) {
+        for (let r = 0; r < 8; r++) {
+          drawLeftCell(u, r, leftStone[(u * 2 + r * 4) % leftStone.length]);
+        }
+      }
+
+      const leftDiamonds = [
+        [0, 1, '#22d3ee'], [0, 2, '#67e8f9'], [1, 2, '#06b6d4'],
+        [2, 4, '#0891b2'], [3, 4, '#22d3ee'], [3, 5, '#67e8f9'],
+        [1, 6, '#22d3ee'], [2, 6, '#06b6d4'], [4, 6, '#0891b2'], [5, 7, '#22d3ee']
+      ];
+      leftDiamonds.forEach(([u, r, col]) => drawLeftCell(u, r, col));
+
+      for (let v = 0; v < 6; v++) {
+        for (let r = 0; r < 8; r++) {
+          drawRightCell(v, r, rightStone[(v * 3 + r * 2) % rightStone.length]);
+        }
+      }
+
+      const rightDiamonds = [
+        [1, 1, '#0891b2'], [1, 2, '#22d3ee'], [2, 2, '#67e8f9'],
+        [3, 4, '#22d3ee'], [4, 4, '#06b6d4'], [4, 5, '#67e8f9'],
+        [0, 5, '#0891b2'], [1, 6, '#22d3ee'], [2, 7, '#06b6d4'], [5, 6, '#22d3ee']
+      ];
+      rightDiamonds.forEach(([v, r, col]) => drawRightCell(v, r, col));
+
+      const dataUrl = canvas.toDataURL('image/png');
+      document.documentElement.style.setProperty('--mc-diamond-bg', `url("${dataUrl}")`);
+    }
+
+    function applySiteMessagePixelWallpaper() {
+      const cols = 16;
+      const rows = 16;
+      const tile = 14;
+      const canvas = document.createElement('canvas');
+      canvas.width = cols * tile;
+      canvas.height = rows * tile;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const woodLight = '#d8b48a';
+      const woodMid = '#c2996b';
+      const woodDark = '#8b643d';
+      const panelLight = '#d9dee6';
+      const panelMid = '#bcc4d0';
+      const darkOutline = '#2a211b';
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.fillStyle = ((r + c) % 2 === 0) ? woodLight : woodMid;
+          ctx.fillRect(c * tile, r * tile, tile, tile);
+        }
+      }
+
+      for (let r = 1; r <= 14; r++) {
+        for (let c = 1; c <= 14; c++) {
+          const isOuter = (r === 1 || r === 14 || c === 1 || c === 14);
+          if (isOuter) {
+            ctx.fillStyle = (r === 1 || c === 1) ? woodDark : darkOutline;
+            ctx.fillRect(c * tile, r * tile, tile, tile);
+          }
+        }
+      }
+
+      for (let r = 2; r <= 13; r++) {
+        for (let c = 2; c <= 12; c++) {
+          ctx.fillStyle = ((r + c) % 2 === 0) ? panelLight : panelMid;
+          ctx.fillRect(c * tile, r * tile, tile, tile);
+        }
+      }
+
+      const rightTipCells = [
+        [13, 4, panelLight], [13, 5, panelMid], [13, 6, panelLight], [13, 7, panelMid], [13, 8, panelLight], [13, 9, panelMid], [13, 10, panelLight],
+        [14, 5, darkOutline], [14, 6, panelLight], [14, 7, panelMid], [14, 8, panelLight], [14, 9, darkOutline],
+        [15, 7, darkOutline], [15, 8, woodDark]
+      ];
+      rightTipCells.forEach(([c, r, color]) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(c * tile, r * tile, tile, tile);
+      });
+
+      const colorSquares = [
+        [4, 4, '#9b3d4a'], [7, 4, '#c89b3c'],
+        [4, 7, '#7e4a52'], [7, 7, '#d6748c'], [10, 7, '#5c2632'],
+        [4, 10, '#5a8a56'], [7, 10, '#c86464']
+      ];
+      colorSquares.forEach(([c, r, color]) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(c * tile, r * tile, tile, tile);
+      });
+
+      const dataUrl = canvas.toDataURL('image/png');
+      document.documentElement.style.setProperty('--mc-site-msg-bg', `url("${dataUrl}")`);
+    }
   </script>
 </body>
 </html>
